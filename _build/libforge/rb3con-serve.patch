@@ -1,7 +1,7 @@
 From e6b560c027e2a63c9df72dbd14ed5bcb0e406ec0 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:12:40 -0500
-Subject: [PATCH 1/3] ForgeTool: Rock Band 3 packages listed and converted song
+Subject: [PATCH 1/4] ForgeTool: Rock Band 3 packages listed and converted song
  by song, for RB4.exe to play them where they are
 
 ---
@@ -510,7 +510,7 @@ index 53c2d22..7a90313 100644
 From 08290c73829ebb14e99a8655d6efa8bcccda5fa2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:38:13 -0500
-Subject: [PATCH 2/3] ForgeTool: a Rock Band 3 package with an entry that is
+Subject: [PATCH 2/4] ForgeTool: a Rock Band 3 package with an entry that is
  hard to read keeps its songs; different songs of one name both played
 
 ---
@@ -779,7 +779,7 @@ index e13df27..d080c55 100644
 From 52fb7f361cad9ce622d08334b0659d7216f19c4c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:59:01 -0500
-Subject: [PATCH 3/3] ForgeTool: Rock Band 3 packages that did not change are
+Subject: [PATCH 3/4] ForgeTool: Rock Band 3 packages that did not change are
  not read again; their files left to other programs
 
 ---
@@ -1147,6 +1147,75 @@ index d080c55..f44136b 100644
        {
          var folder = SongsOf(con).GetDirectory(song.Folder);
          switch (part)
+-- 
+2.43.0
+
+
+From ef6cd71a7732ada8abaf78c65d1153f976cd2e17 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 14:01:49 -0500
+Subject: [PATCH 4/4] ForgeTool: one record of the packages for the launcher
+ and the game; song names without parentheses
+
+---
+ LibForge/ForgeTool/Rb3conServer.cs | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/LibForge/ForgeTool/Rb3conServer.cs b/LibForge/ForgeTool/Rb3conServer.cs
+index f44136b..18b6605 100644
+--- a/LibForge/ForgeTool/Rb3conServer.cs
++++ b/LibForge/ForgeTool/Rb3conServer.cs
+@@ -63,14 +63,20 @@ namespace ForgeTool
+ 
+     // ---- What was read before ----
+ 
+-    // The packages read before, kept next to the list and the index (the launcher and the game have the same): one whose
+-    // size and time are still the same is not opened again. A package that could not be read is not in it, and a ForgeTool
++    // The packages read before: one whose size and time are still the same is not opened again. A package that could not be read is not in it, and a ForgeTool
+     // of another build does not take it.
+     static readonly Dictionary<string, Pack> kept = new Dictionary<string, Pack>(StringComparer.OrdinalIgnoreCase);
+     static bool changed;
+     static readonly List<string> away = new List<string>();  // folders that are not there now (a drive not plugged in)
+ 
+-    static string KeptIn(string folder) => Path.Combine(folder, "read.bin");
++    // One for the launcher and the game, whose user folder is another one for a player of its online mode: by the folders'
++    // own file, which is the same for both.
++    static string KeptFor(string foldersFile)
++    {
++      var folder = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(foldersFile)), "user", "rb3con");
++      try { Directory.CreateDirectory(folder); } catch (Exception) { }
++      return Path.Combine(folder, "read.bin");
++    }
+ 
+     static string Build => string.Join(" ", new[] { typeof(Rb3conServer), typeof(SongData), typeof(DTX), typeof(STFSPackage) }
+       .Select(t => t.Assembly.ManifestModule.ModuleVersionId.ToString()));
+@@ -417,6 +423,8 @@ namespace ForgeTool
+       {
+         foreach (var song in pack.Good.ToList())
+         {
++          // A song with parentheses in its name (tool-opiate(nht)1x) was not seen in the song list. Its number stays its own name's.
++          song.Shortname = song.Data.Shortname = Regex.Replace(song.Shortname, "[^a-z0-9_.-]", "_");
+           if (!names.TryGetValue(song.Shortname, out var others))
+           {
+             names.Add(song.Shortname, new List<Song> { song });
+@@ -469,7 +477,7 @@ namespace ForgeTool
+     public static void List(string foldersFile, string output, bool anew)
+     {
+       var text = new StringBuilder();
+-      foreach (var pack in Scan(foldersFile, KeptIn(Path.GetDirectoryName(Path.GetFullPath(output))), anew))
++      foreach (var pack in Scan(foldersFile, KeptFor(foldersFile), anew))
+       {
+         text.Append($"P\t{Clean(pack.Path)}\t{Clean(pack.Shown)}\t{Clean(pack.Failed)}\n");
+         foreach (var song in pack.Songs) text.Append($"S\t{Clean(song.Name)}\t{Clean(song.Artist)}\t{Clean(song.Skipped)}\n");
+@@ -500,7 +508,7 @@ namespace ForgeTool
+       var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+       Console.SetOut(TextWriter.Null);  // the converters' own words
+       Directory.CreateDirectory(work);
+-      var packs = Scan(foldersFile, KeptIn(work), false);
++      var packs = Scan(foldersFile, KeptFor(foldersFile), false);
+       var songs = new List<Song>();
+       var playable = packs.Where(p => p.Label != null).ToList();
+       Replace(index, Bytes(stream =>
 -- 
 2.43.0
 
