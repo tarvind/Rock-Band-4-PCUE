@@ -14,8 +14,8 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - run: |
-          gh run download 52828207047 -n rb4-test-game -D g
-          gh run download 52828207062 -n rb4-test-launcher -D l
+          gh run download 52830392864 -n rb4-test-game -D g
+          gh run download 52830392966 -n rb4-test-launcher -D l
           gh run download 52828207025 -n rb4-test-forgetool -D f
           mkdir -p out/forgetool && cp g/RB4.exe out/ && cp "l/Rock Band 4 Launcher.exe" l/gxnova.dll out/
           cp -r f/. out/forgetool/ && rm -rf out/forgetool/x86 out/forgetool/*.pdb out/forgetool/*.xml
