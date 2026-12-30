@@ -18,7 +18,7 @@ jobs:
           gh run download 52801754197 -n rb4-test-launcher -D l
           gh run download 52801545656 -n rb4-test-forgetool -D f
           mkdir -p out/forgetool && cp g/RB4.exe out/ && cp "l/Rock Band 4 Launcher.exe" l/gxnova.dll out/
-          cp f/ForgeTool.exe f/ForgeTool.exe.config f/LibForge.dll f/GameArchives.dll out/forgetool/
+          cp -r f/. out/forgetool/ && rm -rf out/forgetool/x86 out/forgetool/*.pdb out/forgetool/*.xml
           ls -lR f out; file out/RB4.exe out/forgetool/*
           strings -el out/RB4.exe | grep -m3 rb3con; strings out/RB4.exe | grep -m5 'rb3con: '
       - uses: actions/upload-artifact@v4
