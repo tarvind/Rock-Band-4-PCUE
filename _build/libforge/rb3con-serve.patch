@@ -1,4 +1,4 @@
-From d4efb52d640aa16a85075937a0d4fc18e6c6aef8 Mon Sep 17 00:00:00 2001
+From e6b560c027e2a63c9df72dbd14ed5bcb0e406ec0 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:12:40 -0500
 Subject: [PATCH] ForgeTool: Rock Band 3 packages listed and converted song by
@@ -11,7 +11,8 @@ Subject: [PATCH] ForgeTool: Rock Band 3 packages listed and converted song by
  LibForge/ForgeTool/Program.cs                 |  10 +
  LibForge/ForgeTool/Rb3conServer.cs            | 360 ++++++++++++++++++
  .../LibForge/CloneHero/CloneHeroConverter.cs  |   2 +-
- 6 files changed, 406 insertions(+), 1 deletion(-)
+ LibForge/LibForge/RBSong/RBSongConverter.cs   |   2 +-
+ 7 files changed, 407 insertions(+), 2 deletions(-)
  create mode 100644 LibForge/ForgeTool/Rb3conServer.cs
 
 diff --git a/Dependencies/GameArchives/Library/STFS/STFSFile.cs b/Dependencies/GameArchives/Library/STFS/STFSFile.cs
@@ -489,6 +490,19 @@ index 7e59840..b33f97e 100644
      {
        var frames = Math.Max(1, songLengthMs * 30 / 1000 + 30);
        return new Lipsync.Lipsync
+diff --git a/LibForge/LibForge/RBSong/RBSongConverter.cs b/LibForge/LibForge/RBSong/RBSongConverter.cs
+index 53c2d22..7a90313 100644
+--- a/LibForge/LibForge/RBSong/RBSongConverter.cs
++++ b/LibForge/LibForge/RBSong/RBSongConverter.cs
+@@ -13,7 +13,7 @@ using DataSymbol = DtxCS.DataTypes.DataSymbol;
+ 
+ namespace LibForge.RBSong
+ {
+-  static class RBSongConverter
++  public static class RBSongConverter
+   {
+     static StructType vec3 = StructType.FromData(DTX.FromDtaString("define vec3 (props (x float) (y float) (z float))"));
+     static StructType xfm_type = StructType.FromData(DTX.FromDtaString(
 -- 
 2.43.0
 

@@ -1,0 +1,29 @@
+name: Test launcher
+on:
+  push:
+    branches: [rb3con-native]
+    paths: ['_build/launcher/**', '.github/workflows/test-launcher.yml']
+permissions:
+  contents: read
+jobs:
+  launcher:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (as _build/build_all.ps1's step 4)
+        shell: cmd
+        working-directory: _build/launcher
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          where clang-cl & clang-cl --version
+          cmake -S . -B launcher_build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl || exit /b 1
+          cmake --build launcher_build --target rb4_launcher || exit /b 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rb4-test-launcher
+          if-no-files-found: error
+          path: |
+            _build/launcher/launcher_build/Rock Band 4 Launcher.exe
+            _build/launcher/launcher_build/gxnova.dll

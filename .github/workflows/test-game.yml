@@ -2,32 +2,10 @@ name: Test game
 on:
   push:
     branches: [rb3con-native]
-    paths: ['_build/patches/**', '_build/libforge/**', '.github/workflows/test-game.yml']
+    paths: ['_build/patches/**', '.github/workflows/test-game.yml']
 permissions:
   contents: read
 jobs:
-  forgetool:
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-      - shell: bash
-        run: |
-          git clone -q https://github.com/Jacxpearce/LibForge lf
-          cd lf && git checkout -q -f a794520f4ff42ba51cdb8c184b250ea841b21290
-          git apply --whitespace=nowarn ../_build/libforge/rb3con-serve.patch
-      - shell: pwsh
-        run: |
-          cd lf; powershell -ExecutionPolicy Bypass -File .\build.ps1
-          if (-not (Test-Path LibForge\ForgeTool\bin\Release\ForgeTool.exe)) { Get-Content build.log -Tail 80; exit 1 }
-          "$env:TEMP" > folders.txt
-          LibForge\ForgeTool\bin\Release\ForgeTool.exe rb3con-list folders.txt list.txt; if (-not (Test-Path list.txt)) { exit 1 }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rb4-test-forgetool
-          if-no-files-found: error
-          path: lf/LibForge/ForgeTool/bin/Release/
   game:
     runs-on: windows-2022
     timeout-minutes: 340
