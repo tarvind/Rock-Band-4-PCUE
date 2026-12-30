@@ -1,0 +1,28 @@
+name: Test bundle
+on:
+  push:
+    branches: [rb3con-native]
+    paths: ['.github/workflows/test-bundle.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          gh run download 52801545542 -n rb4-test-game -D g
+          gh run download 52801754197 -n rb4-test-launcher -D l
+          gh run download 52801545656 -n rb4-test-forgetool -D f
+          mkdir -p out/forgetool && cp g/RB4.exe out/ && cp "l/Rock Band 4 Launcher.exe" l/gxnova.dll out/
+          cp f/ForgeTool.exe f/ForgeTool.exe.config f/LibForge.dll f/GameArchives.dll out/forgetool/
+          ls -lR f out; file out/RB4.exe out/forgetool/*
+          strings -el out/RB4.exe | grep -m3 rb3con; strings out/RB4.exe | grep -m5 'rb3con: '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rb4-rb3con-test
+          path: out/
+          if-no-files-found: error
