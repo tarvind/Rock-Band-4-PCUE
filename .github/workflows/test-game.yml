@@ -1,0 +1,63 @@
+name: Test game
+on:
+  push:
+    branches: [rb3con-native]
+    paths: ['_build/patches/**', '_build/libforge/**', '.github/workflows/test-game.yml']
+permissions:
+  contents: read
+jobs:
+  forgetool:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          git clone -q https://github.com/Jacxpearce/LibForge lf
+          cd lf && git checkout -q -f a794520f4ff42ba51cdb8c184b250ea841b21290
+          git apply --whitespace=nowarn ../_build/libforge/rb3con-serve.patch
+      - shell: pwsh
+        run: |
+          cd lf; powershell -ExecutionPolicy Bypass -File .\build.ps1
+          if (-not (Test-Path LibForge\ForgeTool\bin\Release\ForgeTool.exe)) { Get-Content build.log -Tail 80; exit 1 }
+          "$env:TEMP" > folders.txt
+          LibForge\ForgeTool\bin\Release\ForgeTool.exe rb3con-list folders.txt list.txt; if (-not (Test-Path list.txt)) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rb4-test-forgetool
+          if-no-files-found: error
+          path: lf/LibForge/ForgeTool/bin/Release/
+  game:
+    runs-on: windows-2022
+    timeout-minutes: 340
+    env:
+      SCCACHE_GHA_ENABLED: 'true'
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Source and patches (as _build/build_all.ps1's step 2)
+        shell: bash
+        run: |
+          git clone -q --branch rb4dx https://github.com/mothership-q/shadPS4-rb4.git s && cd s && git checkout -q 39e61201
+          mkdir ../p && for f in ../_build/patches/*.patch; do tr -d '\r' < "$f" > "../p/$(basename "$f")"; done
+          git apply --index --whitespace=nowarn ../p/*.patch
+          git submodule update --init --recursive --depth 1 -q
+          git -C externals/sdl3 apply --ignore-whitespace ../../../_build/sdl3-directinput-scan.patch
+          sed -i 's/std::views::transform(&ContextBase::EffectSlotCluster::operator\*)/std::views::transform([](ContextBase::EffectSlotCluster \&cluster) -> auto\& { return *cluster; })/' externals/openal-soft/alc/alc.cpp
+      - name: Build
+        shell: cmd
+        working-directory: s
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DENABLE_DISCORD_RPC=OFF -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache || exit /b 1
+          set "D=CMakeFiles/RB4Native.dir/src/rb4native/host"
+          cmake --build b --target %D%/rb3con.cpp.obj %D%/lib_files.cpp.obj %D%/lib_appcontent.cpp.obj %D%/content_scan.cpp.obj %D%/song_sources.cpp.obj %D%/runtime.cpp.obj || exit /b 1
+          cmake --build b --parallel --target RB4Native || exit /b 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rb4-test-game
+          if-no-files-found: error
+          path: s/b/RB4.exe

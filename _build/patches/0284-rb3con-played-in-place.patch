@@ -1,0 +1,939 @@
+From 762b207381b7ba31f80b910fb53dddf6353b0b92 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 12:16:43 -0500
+Subject: [PATCH] rb4native: Rock Band 3 packages (CON files) played where they
+ are
+
+---
+ CMakeLists.txt                        |   2 +
+ src/rb4native/host/content_scan.cpp   |  10 +
+ src/rb4native/host/lib_appcontent.cpp |  20 +-
+ src/rb4native/host/lib_files.cpp      |  72 +++-
+ src/rb4native/host/rb3con.cpp         | 528 ++++++++++++++++++++++++++
+ src/rb4native/host/rb3con.h           |  52 +++
+ src/rb4native/host/runtime.cpp        |   2 +
+ src/rb4native/host/song_sources.cpp   |   4 +-
+ 8 files changed, 681 insertions(+), 9 deletions(-)
+ create mode 100644 src/rb4native/host/rb3con.cpp
+ create mode 100644 src/rb4native/host/rb3con.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f7d8554d..f9e94845 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1211,6 +1211,8 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/loader/linker.cpp
+     src/rb4native/loader/linker.h
+     src/rb4native/host/content_scan.cpp
++    src/rb4native/host/rb3con.cpp
++    src/rb4native/host/rb3con.h
+     src/rb4native/host/activity_box.cpp
+     src/rb4native/host/discord_presence.cpp
+     src/rb4native/host/drum_timing.cpp
+diff --git a/src/rb4native/host/content_scan.cpp b/src/rb4native/host/content_scan.cpp
+index a5d4851a..c9a8e065 100644
+--- a/src/rb4native/host/content_scan.cpp
++++ b/src/rb4native/host/content_scan.cpp
+@@ -9,6 +9,7 @@
+ // must have it done at once (3951b0) it calls Poll and ThreadCallPoll (259f90) in turn until it is; the same is done
+ // here in each frame, for a part of one.
+ 
++#include <atomic>
+ #include <chrono>
+ #include <cstring>
+ #include <utility>
+@@ -40,6 +41,8 @@ bool LooksThroughAddOns(const u8* content) {
+     return state >= 2 && state <= 4;
+ }
+ 
++std::atomic<bool> g_looks_through{false};
++
+ SYSV void PollContent(u8* content) {
+     const auto poll = Game<SYSV void(u8*)>(kContentPoll);
+     const auto thread_calls = Game<SYSV void()>(kThreadCallPoll);
+@@ -48,6 +51,7 @@ SYSV void PollContent(u8* content) {
+     static Clock::time_point began;
+     static bool looking = false;
+     poll(content);
++    g_looks_through = LooksThroughAddOns(content);
+     if (!LooksThroughAddOns(content)) {
+         if (std::exchange(looking, false))
+             Log("add-ons: looked through in %.1f s", std::chrono::duration<double>(Clock::now() - began).count());
+@@ -61,6 +65,7 @@ SYSV void PollContent(u8* content) {
+         thread_calls();
+         poll(content);
+     }
++    g_looks_through = LooksThroughAddOns(content);
+ }
+ 
+ // Its thread says that a call is through and only then writes what came of it. Asked once a frame nobody sees that;
+@@ -75,6 +80,11 @@ static_assert(sizeof(kDoneFirst) == sizeof(kResultFirst));
+ 
+ } // namespace
+ 
++// Whether the game is looking through its add-ons now (lib_files.cpp).
++bool LooksThroughAddOns() {
++    return g_looks_through;
++}
++
+ void PatchContentScan() {
+     u64* slot = Game<u64>(kContentPollSlot);
+     u8* through = Game<u8>(kThreadCallThrough);
+diff --git a/src/rb4native/host/lib_appcontent.cpp b/src/rb4native/host/lib_appcontent.cpp
+index 48d6c23a..0795b0cd 100644
+--- a/src/rb4native/host/lib_appcontent.cpp
++++ b/src/rb4native/host/lib_appcontent.cpp
+@@ -25,6 +25,7 @@
+ #include "core/libraries/system/systemservice.h"
+ #include "imports.h"
+ #include "log.h"
++#include "rb3con.h"
+ #include "rb4/launcher_mode.h"
+ 
+ namespace Libraries::SystemService {
+@@ -50,6 +51,7 @@ struct Addon {
+     std::string label;  // the entitlement label: the content ID's end
+     OrbisAppContentAddcontDownloadStatus status{};
+     fs::path folder;  // empty: a license without content
++    s32 rb3con = -1;  // or a Rock Band 3 package (rb3con.cpp), by its number
+ };
+ 
+ std::mutex g_mutex;
+@@ -186,6 +188,17 @@ SYSV s32 sceAppContentInitialize(const OrbisAppContentInitParam* params,
+             if (g_addons.size() > before) {
+                 Log("add-ons: %zu from the launcher's DLC folder", g_addons.size() - before);
+             }
++            // The Rock Band 3 packages after them: one converted and installed too is the installed one.
++            const std::vector<std::string>& packages = rb3con::Labels();
++            const size_t own = g_addons.size();
++            for (size_t i = 0; i < packages.size(); ++i) {
++                if (!CanAdd(0, packages[i])) {
++                    Log("rb3con: %s is installed as an add-on already: that one is played", packages[i].c_str());
++                    continue;
++                }
++                g_addons.push_back({0, packages[i], OrbisAppContentAddcontDownloadStatus::Installed, {}, s32(i)});
++            }
++            if (g_addons.size() > own) Log("add-ons: %zu Rock Band 3 packages", g_addons.size() - own);
+         }
+         LoadLicenses(service_id, label);
+     }
+@@ -260,9 +273,13 @@ SYSV s32 sceAppContentAddcontMount(u32 service_label, const OrbisNpUnifiedEntitl
+     if (!g_initialized) return kNotInitialized;
+     if (service_label > 7 || !label || !mount_point) return kParameter;
+     const Addon* a = Find(service_label, label);
+-    if (!a || a->folder.empty()) return kNotFound;  // a license without content: nothing to mount
++    if (!a || (a->folder.empty() && a->rb3con < 0)) return kNotFound;  // a license without content: nothing to mount
+     std::snprintf(mount_point->data, sizeof(mount_point->data), "/addcont%zu",
+                   size_t(a - g_addons.data()));
++    if (a->rb3con >= 0) {
++        rb3con::Mount(mount_point->data, size_t(a->rb3con));
++        return 0;
++    }
+     Common::Singleton<Core::FileSys::MntPoints>::Instance()->Mount(a->folder, mount_point->data, true);
+     return 0;
+ }
+@@ -271,6 +288,7 @@ SYSV s32 sceAppContentAddcontUnmount(const OrbisAppContentMountPoint* mount_poin
+     if (!g_initialized) return kNotInitialized;
+     if (!mount_point) return kParameter;
+     const std::string point(mount_point->data, strnlen(mount_point->data, sizeof(mount_point->data)));
++    rb3con::Unmount(point);
+     Common::Singleton<Core::FileSys::MntPoints>::Instance()->Unmount(point);
+     return 0;
+ }
+diff --git a/src/rb4native/host/lib_files.cpp b/src/rb4native/host/lib_files.cpp
+index 0b8b7768..fd394689 100644
+--- a/src/rb4native/host/lib_files.cpp
++++ b/src/rb4native/host/lib_files.cpp
+@@ -27,6 +27,7 @@
+ #include "imports.h"
+ #include "log.h"
+ #include "mounts.h"
++#include "rb3con.h"
+ #include "sockets.h"
+ 
+ namespace fs = std::filesystem;
+@@ -34,6 +35,7 @@ namespace fs = std::filesystem;
+ namespace rb4 {
+ 
+ void DiscordNoteFile(const std::filesystem::path& host);  // discord_presence.cpp: a song about to play
++bool LooksThroughAddOns();  // content_scan.cpp
+ 
+ // Set by main: the folder /app0 is (the installed game), and where the writable ones live.
+ fs::path g_app0;
+@@ -54,6 +56,7 @@ struct File {
+     fs::path host_path;
+     std::vector<u8> listing;  // a directory's entries as dirent records
+     size_t listing_position = 0;
++    std::shared_ptr<const rb3con::Data> data;  // of a Rock Band 3 package: no file of this PC (rb3con.cpp)
+ };
+ 
+ std::mutex g_mutex;
+@@ -224,6 +227,36 @@ void AppendDirent(std::vector<u8>& out, const std::string& name, bool directory,
+     std::memcpy(&out[at + 8], name.data(), name.size());
+ }
+ 
++s32 AddFile(std::shared_ptr<File> file) {
++    std::lock_guard lock(g_mutex);
++    if (g_next_fd == kFirstSocket) g_next_fd = kEndSockets;
++    const s32 fd = g_next_fd++;
++    g_files[fd] = std::move(file);
++    return fd;
++}
++
++// The same for a path in a Rock Band 3 package.
++s32 OpenPackaged(const std::string& guest, s32 flags) {
++    std::vector<rb3con::Entry> entries;
++    const rb3con::Kind kind = rb3con::Find(guest, &entries);
++    if (kind == rb3con::Kind::Missing) return -kENOENT;
++    if ((flags & O_ACCMODE) != 0 || (flags & (O_CREAT | O_TRUNC))) return -kEACCES;
++    auto file = std::make_shared<File>();
++    file->guest_path = guest;
++    if (kind == rb3con::Kind::Folder) {
++        file->directory = true;
++        AppendDirent(file->listing, ".", true, 1);
++        AppendDirent(file->listing, "..", true, 2);
++        u32 fileno = 3;
++        for (const rb3con::Entry& entry : entries) AppendDirent(file->listing, entry.name, entry.folder, fileno++);
++    } else {
++        if (flags & O_DIRECTORY) return -kENOTDIR;
++        file->data = rb3con::Open(guest);
++        if (!file->data) return -kEIO;
++    }
++    return AddFile(std::move(file));
++}
++
+ // Opens a file or directory; a file descriptor or a negative errno.
+ s32 Open(const char* guest_path, s32 flags, s32 mode) {
+     (void)mode;
+@@ -231,6 +264,7 @@ s32 Open(const char* guest_path, s32 flags, s32 mode) {
+     // The game's online connection makes its encryption keys from it (and goes on without it).
+     const bool random = guest == "/dev/random" || guest == "/dev/urandom";
+     if (!(flags & O_CREAT) && MissingGameFile(guest)) return -kENOENT;
++    if (rb3con::Find(guest) != rb3con::Kind::NotOurs) return OpenPackaged(guest, flags);
+     const fs::path host = random ? fs::path{} : HostPath(guest);
+     // Expert+ drums: the song's chart with the second kicks (expert_plus.cpp); the keys: the one with them (keys_chart.cpp).
+     const fs::path read = ExpertPlusFile(KeysFile(host));
+@@ -276,11 +310,7 @@ s32 Open(const char* guest_path, s32 flags, s32 mode) {
+             DiscordNoteFile(host);
+         }
+     }
+-    std::lock_guard lock(g_mutex);
+-    if (g_next_fd == kFirstSocket) g_next_fd = kEndSockets;
+-    const s32 fd = g_next_fd++;
+-    g_files[fd] = file;
+-    return fd;
++    return AddFile(std::move(file));
+ }
+ 
+ s32 Close(s32 fd) {
+@@ -313,6 +343,12 @@ s64 Read(s32 fd, void* buffer, u64 size, s64 offset) {
+                    : s64(bytes);
+     }
+     const s64 at = offset < 0 ? file->position : offset;
++    if (file->data) {
++        const s64 read = file->data->Read(buffer, size, at);
++        if (read < 0) return -kEIO;
++        if (offset < 0) file->position = at + read;
++        return read;
++    }
+     OVERLAPPED overlapped{};
+     overlapped.Offset = DWORD(at);
+     overlapped.OffsetHigh = DWORD(u64(at) >> 32);
+@@ -333,7 +369,7 @@ s64 Write(s32 fd, const void* buffer, u64 size, s64 offset) {
+         return s64(size);
+     }
+     auto file = Get(fd);
+-    if (!file) return -kEBADF;
++    if (!file || file->data) return -kEBADF;
+     s64 at = offset < 0 ? file->position : offset;
+     if (file->append && offset < 0) {
+         LARGE_INTEGER length;
+@@ -360,7 +396,7 @@ s64 Seek(s32 fd, s64 offset, s32 whence) {
+     } else if (whence == 2) {
+         LARGE_INTEGER length{};
+         if (file->handle != INVALID_HANDLE_VALUE) GetFileSizeEx(file->handle, &length);
+-        base = length.QuadPart;
++        base = file->data ? file->data->Size() : length.QuadPart;
+     } else if (whence != 0) {
+         return -kEINVAL;
+     }
+@@ -417,6 +453,17 @@ s32 StatPath(const fs::path& host, Stat* out) {
+     return 0;
+ }
+ 
++// What a file or folder of a Rock Band 3 package is, as StatPath says it. (2015: a time like any other.)
++void StatPackaged(bool folder, s64 size, Stat* out) {
++    std::memset(out, 0, sizeof(*out));
++    out->mode = folder ? 0040777 : 0100666;
++    out->nlink = 1;
++    out->size = folder ? 0 : size;
++    out->blksize = 0x10000;
++    out->blocks = (out->size + 511) / 512;
++    out->atime = out->mtime = out->ctime = out->birthtime = Timespec{1444089600, 0};
++}
++
+ // ---- sceKernel* (SCE errors) ---------------------------------------------------------------
+ 
+ s32 Sce(s64 result) {
+@@ -456,6 +503,13 @@ SYSV s32 sceKernelStat(const char* path, Stat* out) {
+         std::memset(out, 0, sizeof(*out));
+         return SceError(kENOENT);
+     }
++    if (const rb3con::Kind kind = path ? rb3con::Find(path) : rb3con::Kind::NotOurs; kind != rb3con::Kind::NotOurs) {
++        const bool file = kind == rb3con::Kind::File;
++        StatPackaged(!file, file ? rb3con::SizeOf(path, LooksThroughAddOns()) : 0, out);
++        if (kind != rb3con::Kind::Missing) return 0;
++        std::memset(out, 0, sizeof(*out));
++        return SceError(kENOENT);
++    }
+     const fs::path host = HostPath(path ? path : "");
+     if (host.empty()) return SceError(kENOENT);
+     return Sce(StatPath(ExpertPlusFile(KeysFile(host)), out));
+@@ -463,6 +517,10 @@ SYSV s32 sceKernelStat(const char* path, Stat* out) {
+ SYSV s32 sceKernelFstat(s32 fd, Stat* out) {
+     auto file = Get(fd);
+     if (!file) return SceError(kEBADF);
++    if (file->data || (file->directory && file->host_path.empty())) {
++        StatPackaged(file->directory, file->data ? file->data->Size() : 0, out);
++        return 0;
++    }
+     return Sce(StatPath(file->host_path, out));
+ }
+ SYSV s32 sceKernelFsync(s32 fd) {
+diff --git a/src/rb4native/host/rb3con.cpp b/src/rb4native/host/rb3con.cpp
+new file mode 100644
+index 00000000..d5ea0efc
+--- /dev/null
++++ b/src/rb4native/host/rb3con.cpp
+@@ -0,0 +1,528 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// Rock Band 3 packages (CON files) played where they are.
++//
++// To the game each package is an add-on, mounted like any other (lib_appcontent.cpp), whose files are no files of this
++// PC (lib_files.cpp asks here first):
++//
++//   sce_sys/param.sfo, songs/<name>/<name>.songdta_ps4, .mogg.dta, .moggsong
++//                       a few KB, made of the package's songs.dta for every song at each start
++//   .mogg               the package's own: read out of it, piece by piece
++//   .rbmid_ps4, .rbsong, .lipsync_ps4, .png_ps4
++//                       converted when the game opens them
++//
++// ForgeTool (forgetool\, the Convert tab's converter) reads the packages and converts, as a process that lives as long
++// as the game ("rb3con-serve": Rb3conServer.cs). It writes the index (Load), says "ready", and then answers a line for
++// each it is asked: "audio 12", "art 12", "chart 12" for song 12. Nothing is kept: what is in the folders at the start is
++// what the game has.
++
++#include <array>
++#include <charconv>
++#include <chrono>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <future>
++#include <map>
++#include <mutex>
++#include <unordered_map>
++#include <unordered_set>
++
++#include <windows.h>
++
++#include "rb4native/host/log.h"
++#include "rb4native/host/options.h"
++#include "rb4native/host/rb3con.h"
++
++namespace rb4::rb3con {
++namespace {
++
++namespace fs = std::filesystem;
++using Clock = std::chrono::steady_clock;
++
++constexpr u32 kIndexMagic = 0x31434252;  // "RBC1"
++constexpr s64 kArtSize = 44016;          // of a picture as it is converted: 256x256 and its smaller ones
++
++class Bytes final : public Data {
++public:
++    explicit Bytes(std::string bytes) : bytes_(std::move(bytes)) {}
++    s64 Size() const override { return s64(bytes_.size()); }
++    s64 Read(void* buffer, u64 size, s64 offset) const override {
++        if (offset < 0 || u64(offset) >= bytes_.size()) return 0;
++        const size_t n = size_t(std::min<u64>(size, bytes_.size() - size_t(offset)));
++        std::memcpy(buffer, bytes_.data() + offset, n);
++        return s64(n);
++    }
++
++private:
++    const std::string bytes_;
++};
++
++// A file inside a package: runs of it, one after the other.
++class Runs final : public Data {
++public:
++    struct Run {
++        s64 at, length, begin;  // in the package; of the file
++    };
++    Runs(HANDLE package, std::vector<Run> runs) : package_(package), runs_(std::move(runs)) {}
++    ~Runs() override { CloseHandle(package_); }
++    s64 Size() const override { return runs_.empty() ? 0 : runs_.back().begin + runs_.back().length; }
++    s64 Read(void* buffer, u64 size, s64 offset) const override {
++        if (offset < 0 || offset >= Size()) return 0;
++        auto run = std::upper_bound(runs_.begin(), runs_.end(), offset, [](s64 at, const Run& r) { return at < r.begin; }) - 1;
++        s64 done = 0;
++        for (; run != runs_.end() && u64(done) < size; ++run) {
++            const s64 skip = offset + done - run->begin;
++            const DWORD want = DWORD(std::min<u64>({size - u64(done), u64(run->length - skip), 0x40000000}));
++            OVERLAPPED at{};
++            at.Offset = DWORD(run->at + skip);
++            at.OffsetHigh = DWORD(u64(run->at + skip) >> 32);
++            DWORD read = 0;
++            if (!ReadFile(package_, static_cast<char*>(buffer) + done, want, &read, &at) || read == 0) {
++                return done ? done : -1;
++            }
++            done += read;
++            if (read < want) break;
++        }
++        return done;
++    }
++
++private:
++    const HANDLE package_;
++    const std::vector<Run> runs_;
++};
++
++struct Song {
++    std::string name;
++    std::shared_ptr<const Data> songdta, mogg_dta, moggsong;
++    s64 mogg_size = 0;
++    bool art = false;
++    u32 number = 0;  // ForgeTool's
++    // Converted: kept until the game ends.
++    std::shared_ptr<const Data> rbmid, rbsong, lipsync;
++    bool failed = false;
++};
++
++struct Package {
++    fs::path path;
++    std::shared_ptr<const Data> sfo;
++    std::map<std::string, std::unique_ptr<Song>> songs;  // by their names in lower case
++};
++
++std::vector<std::unique_ptr<Package>> g_packages;
++std::vector<std::string> g_labels;
++std::unordered_set<s32> g_numbers;
++std::shared_future<void> g_reading;
++
++std::mutex g_mounts_mutex;
++std::unordered_map<std::string, size_t> g_mounts;  // "/addcont12"
++
++// ForgeTool's process, asked by one thread at a time.
++std::mutex g_tool_mutex;
++HANDLE g_to_tool = nullptr, g_from_tool = nullptr;
++std::string g_unread;
++fs::path g_work;
++
++std::string Lower(std::string_view text) {
++    std::string out(text);
++    for (char& c : out) {
++        c = c == '\\' ? '/' : c >= 'A' && c <= 'Z' ? char(c + 32) : c;
++    }
++    return out;
++}
++
++fs::path ExeFolder() {
++    wchar_t exe[MAX_PATH] = {};
++    GetModuleFileNameW(nullptr, exe, MAX_PATH);
++    return fs::path(exe).parent_path();
++}
++
++std::string ReadWhole(const fs::path& path) {
++    std::ifstream in(path, std::ios::binary);
++    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
++}
++
++// The process, its ends of the pipes and a job that ends it with the game, however that ends.
++bool StartTool(const fs::path& program, const std::vector<fs::path>& arguments) {
++    std::wstring command = L"\"" + program.wstring() + L"\" rb3con-serve";
++    for (const fs::path& argument : arguments) command += L" \"" + argument.wstring() + L"\"";
++    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
++    HANDLE in_read = nullptr, in_write = nullptr, out_read = nullptr, out_write = nullptr;
++    if (!CreatePipe(&in_read, &in_write, &inherit, 0) || !CreatePipe(&out_read, &out_write, &inherit, 0)) return false;
++    SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
++    SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
++    HANDLE nothing = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0, nullptr);
++    STARTUPINFOW startup{};
++    startup.cb = sizeof(startup);
++    startup.dwFlags = STARTF_USESTDHANDLES;
++    startup.hStdInput = in_read;
++    startup.hStdOutput = out_write;
++    startup.hStdError = nothing;
++    PROCESS_INFORMATION process{};
++    const BOOL started = CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
++                                        program.parent_path().c_str(), &startup, &process);
++    const DWORD error = GetLastError();
++    CloseHandle(in_read);
++    CloseHandle(out_write);
++    if (nothing != INVALID_HANDLE_VALUE) CloseHandle(nothing);
++    if (!started) {
++        CloseHandle(in_write);
++        CloseHandle(out_read);
++        Log("rb3con: %s could not be started (error %lu)", program.string().c_str(), error);
++        return false;
++    }
++    static HANDLE job = CreateJobObjectW(nullptr, nullptr);
++    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
++    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
++    SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
++    AssignProcessToJobObject(job, process.hProcess);
++    CloseHandle(process.hThread);
++    CloseHandle(process.hProcess);
++    g_to_tool = in_write;
++    g_from_tool = out_read;
++    return true;
++}
++
++// Its next line; false when it has ended.
++bool ReadLine(std::string& line) {
++    for (;;) {
++        if (const size_t end = g_unread.find('\n'); end != std::string::npos) {
++            line = g_unread.substr(0, end);
++            g_unread.erase(0, end + 1);
++            if (!line.empty() && line.back() == '\r') line.pop_back();
++            return true;
++        }
++        char buffer[4096];
++        DWORD read = 0;
++        if (!ReadFile(g_from_tool, buffer, sizeof(buffer), &read, nullptr) || read == 0) return false;
++        g_unread.append(buffer, read);
++    }
++}
++
++// What it says to a question, without its "ok"; none when it failed. (g_tool_mutex held.)
++bool Ask(const char* part, const Song& song, std::string& answer) {
++    if (!g_to_tool) return false;
++    const Clock::time_point start = Clock::now();
++    const std::string question = std::string(part) + " " + std::to_string(song.number) + "\n";
++    DWORD written = 0;
++    std::string line;
++    if (!WriteFile(g_to_tool, question.data(), DWORD(question.size()), &written, nullptr) || !ReadLine(line)) {
++        Log("rb3con: ForgeTool has ended: no more songs of packages");
++        CloseHandle(g_to_tool);
++        g_to_tool = nullptr;
++        return false;
++    }
++    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
++    if (!line.starts_with("ok ")) {
++        Log("rb3con: %s: its %s: %s", song.name.c_str(), part, line.c_str());
++        return false;
++    }
++    if (part[0] == 'c') Log("rb3con: %s: converted in %lld ms", song.name.c_str(), static_cast<long long>(ms));
++    answer = line.substr(3);
++    return true;
++}
++
++struct Reader {
++    const std::string& data;
++    size_t at = 0;
++    bool good = true;
++    template <typename T>
++    T Number() {
++        T value{};
++        if (data.size() - at < sizeof(T)) {
++            good = false;
++            return value;
++        }
++        std::memcpy(&value, data.data() + at, sizeof(T));
++        at += sizeof(T);
++        return value;
++    }
++    std::string Text() {
++        const u32 size = Number<u32>();
++        if (!good || data.size() - at < size) {
++            good = false;
++            return {};
++        }
++        at += size;
++        return data.substr(at - size, size);
++    }
++};
++
++// The index ForgeTool wrote (Rb3conServer.cs, Serve).
++bool Load(const std::string& data) {
++    Reader in{data};
++    if (in.Number<u32>() != kIndexMagic) return false;
++    u32 number = 0;
++    for (u32 count = in.Number<u32>(); count && in.good; --count) {
++        auto package = std::make_unique<Package>();
++        const std::string path = in.Text();
++        package->path = fs::path(std::u8string(path.begin(), path.end()));
++        const std::string label = in.Text();
++        package->sfo = std::make_shared<Bytes>(in.Text());
++        for (u32 songs = in.Number<u32>(); songs && in.good; --songs) {
++            auto song = std::make_unique<Song>();
++            song->name = in.Text();
++            const std::string songdta = in.Text();
++            if (s32 id = 0; songdta.size() >= 8) {
++                std::memcpy(&id, songdta.data() + 4, 4);
++                g_numbers.insert(id);
++            }
++            song->songdta = std::make_shared<Bytes>(songdta);
++            song->mogg_dta = std::make_shared<Bytes>(in.Text());
++            song->moggsong = std::make_shared<Bytes>(in.Text());
++            song->mogg_size = in.Number<s64>();
++            song->art = in.Number<u32>() != 0;
++            song->number = number++;
++            package->songs.emplace(Lower(song->name), std::move(song));
++        }
++        if (!in.good) return false;
++        g_packages.push_back(std::move(package));
++        g_labels.push_back(label);
++    }
++    return in.good;
++}
++
++void ReadPackages(const fs::path& folders) {
++    std::lock_guard lock(g_tool_mutex);
++    const Clock::time_point start = Clock::now();
++    std::error_code ec;
++    g_work = fs::absolute(UserFolder() / "rb3con", ec);  // (ForgeTool runs in its own folder)
++    fs::create_directories(g_work, ec);
++    const fs::path index = g_work / "index.bin";
++    fs::remove(index, ec);
++    std::string line;
++    if (!StartTool(ExeFolder() / "forgetool" / "ForgeTool.exe", {folders, index, g_work})) return;
++    if (!ReadLine(line) || !line.starts_with("ready ")) {
++        Log("rb3con: ForgeTool did not read the packages: %s", line.empty() ? "it ended" : line.c_str());
++        return;
++    }
++    if (!Load(ReadWhole(index))) {
++        Log("rb3con: ForgeTool's index cannot be read");
++        g_packages.clear();
++        g_labels.clear();
++        return;
++    }
++    Log("rb3con: %s, in %.1f s", line.c_str() + 6, std::chrono::duration<double>(Clock::now() - start).count());
++}
++
++// A path in a mounted package, in its parts.
++struct Place {
++    Package* package = nullptr;
++    std::string rest;  // lower case, no slash at either end
++};
++
++bool Locate(std::string_view guest, Place& place) {
++    if (g_packages.empty() || !guest.starts_with("/addcont")) return false;
++    const std::string path = Lower(guest);
++    const size_t end = std::min(path.find('/', 1), path.size());
++    {
++        std::lock_guard lock(g_mounts_mutex);
++        const auto mount = g_mounts.find(path.substr(0, end));
++        if (mount == g_mounts.end()) return false;
++        place.package = g_packages[mount->second].get();
++    }
++    for (size_t i = end; i < path.size(); ++i) {
++        if (path[i] == '/' && (place.rest.empty() || place.rest.back() == '/')) continue;
++        place.rest += path[i];
++    }
++    while (!place.rest.empty() && place.rest.back() == '/') place.rest.pop_back();
++    return true;
++}
++
++enum class Part { None, SongDta, MoggDta, MoggSong, Mogg, RbMid, RbSong, Lipsync, Art };
++constexpr std::array<std::pair<std::string_view, Part>, 8> kParts{{
++    {".songdta_ps4", Part::SongDta}, {".mogg.dta", Part::MoggDta},     {".moggsong", Part::MoggSong},
++    {".mogg", Part::Mogg},           {".rbmid_ps4", Part::RbMid},      {".rbsong", Part::RbSong},
++    {".lipsync_ps4", Part::Lipsync}, {".png_ps4", Part::Art},
++}};
++
++// "songs/<name>/<name>.<part>": the song and the part.
++Song* FindSong(const Place& place, Part& part) {
++    part = Part::None;
++    if (!place.rest.starts_with("songs/")) return nullptr;
++    const std::string_view rest = std::string_view(place.rest).substr(6);
++    const size_t slash = rest.find('/');
++    const std::string name(rest.substr(0, slash));
++    const auto song = place.package->songs.find(name);
++    if (song == place.package->songs.end()) return nullptr;
++    if (slash == std::string_view::npos) return song->second.get();
++    const std::string_view file = rest.substr(slash + 1);
++    if (!file.starts_with(name)) return nullptr;
++    for (const auto& [ending, which] : kParts) {
++        if (file.substr(name.size()) != ending) continue;
++        if (which == Part::Art && !song->second->art) return nullptr;
++        part = which;
++        return song->second.get();
++    }
++    return nullptr;
++}
++
++// The chart, the venue and the lip-sync, all at once: the game opens one after the other.
++bool ConvertChart(Song& song) {
++    std::lock_guard lock(g_tool_mutex);
++    if (song.rbmid) return true;
++    std::string answer;
++    if (song.failed || !Ask("chart", song, answer)) {
++        song.failed = true;
++        return false;
++    }
++    song.rbsong = std::make_shared<Bytes>(ReadWhole(g_work / "rbsong"));
++    song.lipsync = std::make_shared<Bytes>(ReadWhole(g_work / "lipsync"));
++    song.rbmid = std::make_shared<Bytes>(ReadWhole(g_work / "rbmid"));
++    return true;
++}
++
++std::shared_ptr<const Data> OpenAudio(const Package& package, const Song& song) {
++    std::string answer;
++    {
++        std::lock_guard lock(g_tool_mutex);
++        if (!Ask("audio", song, answer)) return nullptr;
++    }
++    std::vector<Runs::Run> runs;
++    s64 begin = 0;
++    const char* at = answer.data();
++    const char* end = at + answer.size();
++    while (at < end) {
++        Runs::Run run{0, 0, begin};
++        const auto offset = std::from_chars(at, end, run.at);
++        if (offset.ec != std::errc{} || offset.ptr == end || *offset.ptr != ':') return nullptr;
++        const auto length = std::from_chars(offset.ptr + 1, end, run.length);
++        if (length.ec != std::errc{}) return nullptr;
++        begin += run.length;
++        runs.push_back(run);
++        at = length.ptr < end ? length.ptr + 1 : end;
++    }
++    HANDLE file = CreateFileW(package.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
++    if (file == INVALID_HANDLE_VALUE) {
++        Log("rb3con: %s: its package cannot be opened (error %lu)", song.name.c_str(), GetLastError());
++        return nullptr;
++    }
++    return std::make_shared<Runs>(file, std::move(runs));
++}
++
++std::shared_ptr<const Data> OpenArt(const Song& song) {
++    std::lock_guard lock(g_tool_mutex);
++    std::string answer;
++    return Ask("art", song, answer) ? std::make_shared<Bytes>(ReadWhole(g_work / "art")) : nullptr;
++}
++
++} // namespace
++
++void Start() {
++    const fs::path folders = ExeFolder() / "rb4_rb3con.txt";
++    std::ifstream in(folders, std::ios::binary);
++    bool any = false;
++    for (std::string line; std::getline(in, line);) {
++        const size_t first = line.find_first_not_of(" \t\r");
++        any |= first != std::string::npos && line[first] != '#';
++    }
++    if (!any) return;
++    g_reading = std::async(std::launch::async, ReadPackages, folders).share();
++}
++
++const std::vector<std::string>& Labels() {
++    if (g_reading.valid()) g_reading.wait();
++    return g_labels;
++}
++
++void Mount(const std::string& guest, size_t package) {
++    std::lock_guard lock(g_mounts_mutex);
++    g_mounts[guest] = package;
++}
++
++void Unmount(const std::string& guest) {
++    std::lock_guard lock(g_mounts_mutex);
++    g_mounts.erase(guest);
++}
++
++Kind Find(std::string_view guest, std::vector<Entry>* entries) {
++    Place place;
++    if (!Locate(guest, place)) return Kind::NotOurs;
++    const auto add = [&](const std::string& name, bool folder) {
++        if (entries) entries->push_back({name, folder});
++    };
++    if (place.rest.empty()) {
++        add("sce_sys", true);
++        add("songs", true);
++        return Kind::Folder;
++    }
++    if (place.rest == "sce_sys") {
++        add("param.sfo", false);
++        return Kind::Folder;
++    }
++    if (place.rest == "sce_sys/param.sfo") return Kind::File;
++    if (place.rest == "songs") {
++        for (const auto& [key, song] : place.package->songs) add(song->name, true);
++        return Kind::Folder;
++    }
++    Part part;
++    const Song* song = FindSong(place, part);
++    if (!song) return Kind::Missing;
++    if (part != Part::None) return Kind::File;
++    for (const auto& [ending, which] : kParts) {
++        if (which != Part::Art || song->art) add(song->name + std::string(ending), false);
++    }
++    return Kind::Folder;
++}
++
++s64 SizeOf(std::string_view guest, bool looking) {
++    Place place;
++    if (!Locate(guest, place)) return 0;
++    Part part;
++    if (place.rest == "sce_sys/param.sfo") return place.package->sfo->Size();
++    const Song* song = FindSong(place, part);
++    if (!song) return 0;
++    switch (part) {
++    case Part::Mogg:
++        return song->mogg_size;
++    case Part::Art:
++        return kArtSize;
++    case Part::RbMid:
++    case Part::RbSong:
++    case Part::Lipsync:
++        // Thousands of them would take minutes: that it is there is all the game asks then.
++        if (looking) return 1;
++        break;
++    default:
++        break;
++    }
++    const auto data = Open(guest);
++    return data ? data->Size() : 0;
++}
++
++std::shared_ptr<const Data> Open(std::string_view guest) {
++    Place place;
++    if (!Locate(guest, place)) return nullptr;
++    if (place.rest == "sce_sys/param.sfo") return place.package->sfo;
++    Part part;
++    Song* song = FindSong(place, part);
++    if (!song) return nullptr;
++    switch (part) {
++    case Part::SongDta:
++        return song->songdta;
++    case Part::MoggDta:
++        return song->mogg_dta;
++    case Part::MoggSong:
++        return song->moggsong;
++    case Part::Mogg:
++        return OpenAudio(*place.package, *song);
++    case Part::Art:
++        return OpenArt(*song);
++    case Part::RbMid:
++        return ConvertChart(*song) ? song->rbmid : nullptr;
++    case Part::RbSong:
++        return ConvertChart(*song) ? song->rbsong : nullptr;
++    case Part::Lipsync:
++        return ConvertChart(*song) ? song->lipsync : nullptr;
++    default:
++        return nullptr;
++    }
++}
++
++bool HasSong(s32 number) {
++    return g_numbers.contains(number);
++}
++
++} // namespace rb4::rb3con
+diff --git a/src/rb4native/host/rb3con.h b/src/rb4native/host/rb3con.h
+new file mode 100644
+index 00000000..f8fa06cd
+--- /dev/null
++++ b/src/rb4native/host/rb3con.h
+@@ -0,0 +1,52 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// Rock Band 3 packages (CON files) played where they are: the folders of rb4_rb3con.txt beside the executable, one a
++// line. See rb3con.cpp.
++
++#pragma once
++
++#include <memory>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "common/types.h"
++
++namespace rb4::rb3con {
++
++/// A file that is no file of this PC: its bytes, or where they are in a package.
++class Data {
++public:
++    virtual ~Data() = default;
++    virtual s64 Size() const = 0;
++    /// The bytes read at `offset` (0 at the end), or -1.
++    virtual s64 Read(void* buffer, u64 size, s64 offset) const = 0;
++};
++
++/// Reads the packages' songs, on a process of its own: called as early as can be. Nothing without folders.
++void Start();
++
++/// The add-ons the packages are to the game: their entitlement labels, in the order Mount counts them. Waits for the
++/// reading that Start began.
++const std::vector<std::string>& Labels();
++
++void Mount(const std::string& guest, size_t package);
++void Unmount(const std::string& guest);
++
++enum class Kind { NotOurs, Missing, Folder, File };
++struct Entry {
++    std::string name;
++    bool folder;
++};
++/// What a path of the game's is in the mounted packages. NotOurs: in none of them.
++Kind Find(std::string_view guest, std::vector<Entry>* entries = nullptr);
++/// Its size. A chart not converted yet is, unless the game is only looking through its add-ons.
++s64 SizeOf(std::string_view guest, bool looking);
++/// The file; null when it could not be read or converted.
++std::shared_ptr<const Data> Open(std::string_view guest);
++
++/// Whether a song's number is one of theirs (after Labels).
++bool HasSong(s32 number);
++
++} // namespace rb4::rb3con
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 8cc871c9..896b7194 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -32,6 +32,7 @@
+ #include "rb4native/host/keys_chart.h"
+ #include "rb4native/host/intro.h"
+ #include "rb4native/host/log.h"
++#include "rb4native/host/rb3con.h"
+ #include "rb4native/host/menu_music.h"
+ #include "rb4native/host/options.h"
+ #include "rb4native/host/play_options.h"
+@@ -859,6 +860,7 @@ void PrepareImage(const fs::path& game_folder) {
+     InstallDrumTiming(g_image.base);
+     InstallExpertPlus(g_image.base);
+     PatchContentScan();
++    rb3con::Start();
+     g_prepared = true;
+ }
+ 
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index b0cd1d54..34d548be 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -44,6 +44,7 @@
+ #include <windows.h>
+ 
+ #include "log.h"
++#include "rb3con.h"
+ #include "rb4native/host/keys_chart.h"
+ #include "rb4/hooks.h"
+ #include "rb4/launcher_mode.h"
+@@ -595,7 +596,8 @@ std::string CharterOfSong(s32 id) {
+     std::lock_guard lock(g_mutex);
+     if (!g_charters_known || id == 0) return {};
+     const auto it = g_charters.find(id);
+-    return it != g_charters.end() ? it->second : std::string(kHarmonix);
++    if (it != g_charters.end()) return it->second;
++    return rb3con::HasSong(id) ? std::string() : std::string(kHarmonix);
+ }
+ 
+ // The song library's loader: an origin's number (c6fa0a).
+-- 
+2.43.0
+
