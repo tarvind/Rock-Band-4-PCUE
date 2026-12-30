@@ -1,7 +1,7 @@
 From e6b560c027e2a63c9df72dbd14ed5bcb0e406ec0 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:12:40 -0500
-Subject: [PATCH 1/2] ForgeTool: Rock Band 3 packages listed and converted song
+Subject: [PATCH 1/3] ForgeTool: Rock Band 3 packages listed and converted song
  by song, for RB4.exe to play them where they are
 
 ---
@@ -510,7 +510,7 @@ index 53c2d22..7a90313 100644
 From 08290c73829ebb14e99a8655d6efa8bcccda5fa2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:38:13 -0500
-Subject: [PATCH 2/2] ForgeTool: a Rock Band 3 package with an entry that is
+Subject: [PATCH 2/3] ForgeTool: a Rock Band 3 package with an entry that is
  hard to read keeps its songs; different songs of one name both played
 
 ---
@@ -772,6 +772,381 @@ index e13df27..d080c55 100644
              }
              catch (Exception)
              {
+-- 
+2.43.0
+
+
+From 52fb7f361cad9ce622d08334b0659d7216f19c4c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 13:59:01 -0500
+Subject: [PATCH 3/3] ForgeTool: Rock Band 3 packages that did not change are
+ not read again; their files left to other programs
+
+---
+ LibForge/ForgeTool/Program.cs      |   6 +-
+ LibForge/ForgeTool/Rb3conServer.cs | 198 +++++++++++++++++++++++++----
+ 2 files changed, 177 insertions(+), 27 deletions(-)
+
+diff --git a/LibForge/ForgeTool/Program.cs b/LibForge/ForgeTool/Program.cs
+index 049caff..5cca82a 100644
+--- a/LibForge/ForgeTool/Program.cs
++++ b/LibForge/ForgeTool/Program.cs
+@@ -501,7 +501,7 @@ namespace ForgeTool
+           }
+           break;
+         case "rb3con-list":
+-          Rb3conServer.List(args[1], args[2]);
++          Rb3conServer.List(args[1], args[2], args.Length > 3 && args[3] == "anew");
+           break;
+         case "rb3con-serve":
+           Rb3conServer.Serve(args[1], args[2], args[3]);
+@@ -770,8 +770,8 @@ namespace ForgeTool
+       Console.WriteLine("   - converts a Forge texture to PNG");
+       Console.WriteLine("  mesh2obj <input.fbx...> <output.obj>");
+       Console.WriteLine("   - converts a Forge mesh to OBJ");
+-      Console.WriteLine("  rb3con-list <folders.txt> <list.txt>");
+-      Console.WriteLine("   - lists the songs of the CON files in the folders that folders.txt names, one per line");
++      Console.WriteLine("  rb3con-list <folders.txt> <list.txt> [anew]");
++      Console.WriteLine("   - lists the songs of the CON files in the folders that folders.txt names, one per line (anew: every one opened again, changed or not)");
+       Console.WriteLine("  rb3con-serve <folders.txt> <index> <work_dir>");
+       Console.WriteLine("   - the same into an index for RB4.exe, then converts a song's parts as it asks for them on standard input");
+       Console.WriteLine("  con2gp4 [--scee] [--id 16CHARIDENTIFIER] [--desc \"Package Description\"] <input_con> <output_dir>");
+diff --git a/LibForge/ForgeTool/Rb3conServer.cs b/LibForge/ForgeTool/Rb3conServer.cs
+index d080c55..f44136b 100644
+--- a/LibForge/ForgeTool/Rb3conServer.cs
++++ b/LibForge/ForgeTool/Rb3conServer.cs
+@@ -2,6 +2,7 @@ using System;
+ using System.Collections.Generic;
+ using System.Globalization;
+ using System.IO;
++using System.IO.Compression;
+ using System.Linq;
+ using System.Text;
+ using System.Text.RegularExpressions;
+@@ -38,7 +39,11 @@ namespace ForgeTool
+       public string Shortname;  // and in the game: the same in lower case, but for another song of that name
+       public string Name, Artist, Skipped;
+       public string Content;    // see ContentOf
+-      public DataArray Dta;
++      public string Text;       // its entry in songs.dta
++      public DataArray Dta => dta ?? (dta = (DataArray)DTX.FromDtaString(Text)[0]);
++      DataArray dta;
++      public string Unreadable;  // Skipped, as its reading left it
++      public byte[] Read;        // Data, the same
+       public SongData Data;
+       public byte[] SongDta, MoggDta, MoggSong;
+       public long MoggSize;
+@@ -50,17 +55,141 @@ namespace ForgeTool
+     {
+       public string Path, Shown, Label, Title, Failed;
+       public byte[] Sfo;
++      public long Size, Time;  // of the file, when it was read
++      public bool Again;       // it could not be read well: not to be kept
+       public List<Song> Songs = new List<Song>();
+       public IEnumerable<Song> Good => Songs.Where(s => s.Skipped == null);
+     }
+ 
++    // ---- What was read before ----
++
++    // The packages read before, kept next to the list and the index (the launcher and the game have the same): one whose
++    // size and time are still the same is not opened again. A package that could not be read is not in it, and a ForgeTool
++    // of another build does not take it.
++    static readonly Dictionary<string, Pack> kept = new Dictionary<string, Pack>(StringComparer.OrdinalIgnoreCase);
++    static bool changed;
++    static readonly List<string> away = new List<string>();  // folders that are not there now (a drive not plugged in)
++
++    static string KeptIn(string folder) => Path.Combine(folder, "read.bin");
++
++    static string Build => string.Join(" ", new[] { typeof(Rb3conServer), typeof(SongData), typeof(DTX), typeof(STFSPackage) }
++      .Select(t => t.Assembly.ManifestModule.ModuleVersionId.ToString()));
++
++    static void LoadKept(string file)
++    {
++      try
++      {
++        if (!File.Exists(file)) return;
++        var memory = new MemoryStream();
++        using (var packed = new GZipStream(File.OpenRead(file), CompressionMode.Decompress)) packed.CopyTo(memory);
++        memory.Position = 0;
++        var reader = new BinaryReader(memory, Encoding.UTF8);
++        if (reader.ReadString() != Build) return;
++        var packs = new List<Pack>();
++        for (var left = reader.ReadInt32(); left > 0; left--)
++        {
++          var pack = new Pack { Path = reader.ReadString(), Size = reader.ReadInt64(), Time = reader.ReadInt64() };
++          for (var songs = reader.ReadInt32(); songs > 0; songs--)
++          {
++            var song = new Song { Pack = pack, Text = reader.ReadString(), Name = reader.ReadString(), Artist = reader.ReadString() };
++            if (reader.ReadBoolean())
++            {
++              song.Unreadable = song.Skipped = reader.ReadString();
++            }
++            else
++            {
++              song.Folder = reader.ReadString();
++              song.Read = reader.ReadBytes(reader.ReadInt32());
++              song.Data = SongDataReader.ReadStream(new MemoryStream(song.Read));
++              song.Shortname = song.Data.Shortname;
++              song.MoggDta = reader.ReadBytes(reader.ReadInt32());
++              song.MoggSize = reader.ReadInt64();
++              var content = reader.ReadString();
++              if (content.Length > 0) song.Content = content;
++            }
++            pack.Songs.Add(song);
++          }
++          packs.Add(pack);
++        }
++        foreach (var pack in packs) kept[pack.Path] = pack;
++      }
++      catch (Exception) { }  // read anew
++    }
++
++    static void SaveKept(string file, List<Pack> packs)
++    {
++      var keep = packs.Where(p => p.Failed == null && !p.Again).ToList();
++      keep.AddRange(kept.Values.Where(p => !keep.Contains(p) && away.Any(a => p.Path.StartsWith(a, StringComparison.OrdinalIgnoreCase))));
++      if (!changed && keep.Count == kept.Count) return;
++      var part = file + "." + System.Diagnostics.Process.GetCurrentProcess().Id + ".part";
++      try
++      {
++        var bytes = Bytes(stream =>
++        {
++          var writer = new BinaryWriter(stream, Encoding.UTF8);
++          writer.Write(Build);
++          writer.Write(keep.Count);
++          foreach (var pack in keep)
++          {
++            writer.Write(pack.Path);
++            writer.Write(pack.Size);
++            writer.Write(pack.Time);
++            writer.Write(pack.Songs.Count);
++            foreach (var song in pack.Songs)
++            {
++              writer.Write(song.Text);
++              writer.Write(song.Name ?? "");
++              writer.Write(song.Artist ?? "");
++              writer.Write(song.Unreadable != null);
++              if (song.Unreadable != null)
++              {
++                writer.Write(song.Unreadable);
++                continue;
++              }
++              writer.Write(song.Folder);
++              Put(writer, song.Read);
++              Put(writer, song.MoggDta);
++              writer.Write(song.MoggSize);
++              writer.Write(song.Content ?? "");
++            }
++          }
++          writer.Flush();
++        });
++        using (var packed = new GZipStream(File.Create(part), CompressionLevel.Fastest)) packed.Write(bytes, 0, bytes.Length);
++        File.Delete(file);
++        File.Move(part, file);
++      }
++      catch (Exception)
++      {
++        // The other one (the launcher, the game) has it open or has just written it: theirs stays.
++        try { File.Delete(part); } catch (Exception) { }
++      }
++    }
++
+     // ---- The packages ----
+ 
++    // A package, only read, and left to every other program: the game plays from it, the launcher reads the folders, and a
++    // program may synchronize them, all at the same time (GameArchives' own takes the file for itself).
++    class SharedFile : IFile
++    {
++      readonly string path;
++      public SharedFile(string path) { this.path = path; }
++      public string Name => Path.GetFileName(path);
++      public IDirectory Parent => null;
++      public long Size => new FileInfo(path).Length;
++      public bool Compressed => false;
++      public long CompressedSize => Size;
++      public IDictionary<string, object> ExtendedInfo { get; } = new Dictionary<string, object>();
++      public byte[] GetBytes() => File.ReadAllBytes(path);
++      public Stream Stream => GetStream();
++      public Stream GetStream() => File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
++    }
++
+     static bool IsPackage(string path)
+     {
+       try
+       {
+-        using (var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
++        using (var file = new SharedFile(path).GetStream())
+         {
+           var magic = new byte[4];
+           if (file.Read(magic, 0, 4) != 4) return false;
+@@ -71,19 +200,32 @@ namespace ForgeTool
+       catch (Exception) { return false; }
+     }
+ 
+-    static void Find(string folder, int depth, List<string> found)
++    static void Find(string folder, int depth, List<Pack> found)
+     {
+-      string[] files, folders;
++      FileInfo[] files;
++      string[] folders;
+       try
+       {
+-        files = Directory.GetFiles(folder);
++        files = new DirectoryInfo(folder).GetFiles();  // with their sizes and times: no file is opened for them
+         folders = Directory.GetDirectories(folder);
+       }
+       catch (Exception) { return; }
+-      Array.Sort(files, StringComparer.OrdinalIgnoreCase);
++      Array.Sort(files, (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
+       Array.Sort(folders, StringComparer.OrdinalIgnoreCase);
+-      // (A program that synchronizes the folder keeps its half-written files there under such names.)
+-      found.AddRange(files.Where(f => !Path.GetFileName(f).StartsWith(".") && !f.EndsWith(".tmp") && !f.EndsWith(".part") && IsPackage(f)));
++      foreach (var file in files)
++      {
++        // (A program that synchronizes the folder keeps its half-written files there under such names.)
++        if (file.Name.StartsWith(".") || file.Name.EndsWith(".tmp") || file.Name.EndsWith(".part")) continue;
++        var pack = new Pack { Path = Path.Combine(folder, file.Name) };
++        try
++        {
++          pack.Size = file.Length;
++          pack.Time = file.LastWriteTimeUtc.Ticks;
++        }
++        catch (Exception) { continue; }  // gone since
++        if (kept.TryGetValue(pack.Path, out var before) && before.Size == pack.Size && before.Time == pack.Time) found.Add(before);
++        else if (IsPackage(pack.Path)) found.Add(pack);
++      }
+       if (depth >= kDepth) return;
+       foreach (var inner in folders)
+         if (!Path.GetFileName(inner).StartsWith(".")) Find(inner, depth + 1, found);
+@@ -91,12 +233,14 @@ namespace ForgeTool
+ 
+     static IDirectory SongsOf(STFSPackage con) => con.RootDirectory.GetDirectory("songs");
+ 
+-    static Pack Read(string path, string folder)
++    static Pack Read(Pack pack, string folder)
+     {
+-      var pack = new Pack { Path = path, Shown = path.Substring(folder.TrimEnd('\\', '/').Length).TrimStart('\\', '/') };
++      pack.Shown = pack.Path.Substring(folder.TrimEnd('\\', '/').Length).TrimStart('\\', '/');
++      if (pack.Songs.Count > 0) return pack;  // kept
++      changed = true;
+       try
+       {
+-        using (var con = STFSPackage.OpenFile(GameArchives.Util.LocalFile(path)))
++        using (var con = STFSPackage.OpenFile(new SharedFile(pack.Path)))
+         {
+           var root = SongsOf(con);
+           foreach (var entry in Entries(root.GetFile("songs.dta").GetBytes())) pack.Songs.Add(ReadSong(entry, root, pack));
+@@ -157,14 +301,15 @@ namespace ForgeTool
+     {
+       // Its name first, for the list, should the rest not be readable.
+       var name = Regex.Match(text, @"\(\s*'?name'?\s+""([^""]*)""");
+-      var song = new Song { Pack = pack, Name = name.Success ? name.Groups[1].Value : "?", Artist = "" };
++      var song = new Song { Pack = pack, Text = text, Name = name.Success ? name.Groups[1].Value : "?", Artist = "" };
+       try
+       {
+-        var dta = song.Dta = (DataArray)DTX.FromDtaString(text)[0];
++        var dta = song.Dta;
+         song.Name = dta.Array("name")?.String(1) ?? "?";
+         song.Artist = dta.Array("artist")?.String(1) ?? "";
+         song.Folder = dta.Array("song").Array("name").Any(1).Split('/').Last();
+         song.Data = SongDataConverter.ToSongData(dta);
++        song.Read = Bytes(s => SongDataWriter.WriteStream(song.Data, s));
+         song.Shortname = song.Data.Shortname;
+         var folder = root.GetDirectory(song.Folder);
+         folder.GetFile(song.Folder + ".mid");
+@@ -180,7 +325,8 @@ namespace ForgeTool
+       }
+       catch (Exception e)
+       {
+-        song.Skipped = e.Message;
++        song.Unreadable = song.Skipped = e.Message;
++        if (e is IOException) pack.Again = true;
+       }
+       return song;
+     }
+@@ -238,7 +384,8 @@ namespace ForgeTool
+     static string ContentOf(Song song)
+     {
+       if (song.Content != null) return song.Content;
+-      using (var con = STFSPackage.OpenFile(GameArchives.Util.LocalFile(song.Pack.Path)))
++      changed = true;
++      using (var con = STFSPackage.OpenFile(new SharedFile(song.Pack.Path)))
+       using (var md5 = System.Security.Cryptography.MD5.Create())
+       {
+         var notes = SongsOf(con).GetDirectory(song.Folder).GetFile(song.Folder + ".mid").GetBytes();
+@@ -248,18 +395,20 @@ namespace ForgeTool
+ 
+     // Every package of the folders. The very same song in two packages is played from the first. Another one of the same name
+     // (another chart, or another song altogether) gets a name of its own, made of its notes: the game knows songs by their
+-    // names. Two songs with one number (24 bits of the name's hash) get two.
+-    static List<Pack> Scan(string foldersFile)
++    // names. Two songs with one number (24 bits of the name's hash) get two. "anew": what was read before is not used.
++    static List<Pack> Scan(string foldersFile, string keptFile, bool anew)
+     {
++      if (!anew) LoadKept(keptFile);
+       var packs = new List<Pack>();
+       var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+       foreach (var line in File.ReadAllLines(foldersFile, Encoding.UTF8))
+       {
+         var folder = line.Trim();
+         if (folder.Length == 0 || folder[0] == '#') continue;
+-        var found = new List<string>();
++        if (!Directory.Exists(folder)) away.Add(folder.TrimEnd('\\', '/'));
++        var found = new List<Pack>();
+         Find(folder, 0, found);
+-        packs.AddRange(found.Where(paths.Add).Select(p => Read(p, folder)));
++        packs.AddRange(found.Where(p => paths.Add(p.Path)).Select(p => Read(p, folder)));
+       }
+       var names = new Dictionary<string, List<Song>>(StringComparer.OrdinalIgnoreCase);
+       var numbers = new HashSet<uint>();
+@@ -308,6 +457,7 @@ namespace ForgeTool
+         pack.Title = PkgCreator.GenDesc(datas);
+         pack.Sfo = PkgCreator.MakeParamSfo("UP8802-CUSA02084_00-" + pack.Label, pack.Title, false);
+       }
++      SaveKept(keptFile, packs);
+       return packs;
+     }
+ 
+@@ -316,10 +466,10 @@ namespace ForgeTool
+     static string Clean(string text) => (text ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+ 
+     // "P<TAB>path<TAB>name shown<TAB>why none of it is played" a package, "S<TAB>title<TAB>artist<TAB>why not" each song after it.
+-    public static void List(string foldersFile, string output)
++    public static void List(string foldersFile, string output, bool anew)
+     {
+       var text = new StringBuilder();
+-      foreach (var pack in Scan(foldersFile))
++      foreach (var pack in Scan(foldersFile, KeptIn(Path.GetDirectoryName(Path.GetFullPath(output))), anew))
+       {
+         text.Append($"P\t{Clean(pack.Path)}\t{Clean(pack.Shown)}\t{Clean(pack.Failed)}\n");
+         foreach (var song in pack.Songs) text.Append($"S\t{Clean(song.Name)}\t{Clean(song.Artist)}\t{Clean(song.Skipped)}\n");
+@@ -350,7 +500,7 @@ namespace ForgeTool
+       var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+       Console.SetOut(TextWriter.Null);  // the converters' own words
+       Directory.CreateDirectory(work);
+-      var packs = Scan(foldersFile);
++      var packs = Scan(foldersFile, KeptIn(work), false);
+       var songs = new List<Song>();
+       var playable = packs.Where(p => p.Label != null).ToList();
+       Replace(index, Bytes(stream =>
+@@ -380,7 +530,7 @@ namespace ForgeTool
+         writer.Flush();
+       }));
+       var skipped = packs.Sum(p => p.Songs.Count) - songs.Count;
+-      output.WriteLine($"ready {playable.Count} packages, {songs.Count} songs; {packs.Count - playable.Count} packages and {skipped} songs left out");
++      output.WriteLine($"ready {playable.Count} packages, {songs.Count} songs; {packs.Count - playable.Count} packages and {skipped} songs left out; {packs.Count(p => kept.ContainsValue(p))} as read before");
+       // The first conversion takes the longest (the code is compiled as it runs): done now, before the player needs one.
+       if (songs.Count > 0)
+       {
+@@ -403,7 +553,7 @@ namespace ForgeTool
+ 
+     static string Convert(Song song, string part, string work)
+     {
+-      using (var con = STFSPackage.OpenFile(GameArchives.Util.LocalFile(song.Pack.Path)))
++      using (var con = STFSPackage.OpenFile(new SharedFile(song.Pack.Path)))
+       {
+         var folder = SongsOf(con).GetDirectory(song.Folder);
+         switch (part)
 -- 
 2.43.0
 

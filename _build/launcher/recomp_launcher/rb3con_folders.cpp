@@ -3,6 +3,7 @@
 #include "rb3con_folders.h"
 
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <mutex>
 #include <optional>
@@ -66,7 +67,8 @@ void SaveRb3conFolders(const fs::path& exe_dir, const std::vector<fs::path>& fol
   for (const fs::path& folder : folders) out << Utf8(folder) << '\n';
 }
 
-Rb3conList ReadRb3cons(const fs::path& exe_dir) {
+Rb3conList ReadRb3cons(const fs::path& exe_dir, bool anew) {
+  const auto start = std::chrono::steady_clock::now();
   Rb3conList list;
   const fs::path work = GameUserDataFolder(exe_dir) / "rb3con";
   const fs::path file = work / "list.txt", log = work / "list.log";
@@ -92,7 +94,9 @@ Rb3conList ReadRb3cons(const fs::path& exe_dir) {
     return list;
   }
   static const std::atomic<bool> never{false};
-  const int code = RunTool(tool, {FoldersFile(exe_dir), file}, {"rb3con-list", "@0", "@1"}, log, never, list.error);
+  std::vector<std::string> args{"rb3con-list", "@0", "@1"};
+  if (anew) args.push_back("anew");
+  const int code = RunTool(tool, {FoldersFile(exe_dir), file}, args, log, never, list.error);
   if (code != 0 || !fs::is_regular_file(file, ec)) {
     if (list.error.empty()) list.error = "The folders could not be read (see user\\rb3con\\list.log).";
     Log("rb3con: ForgeTool failed (%d): %s", code, list.error.c_str());
@@ -108,7 +112,8 @@ Rb3conList ReadRb3cons(const fs::path& exe_dir) {
     songs += pack.songs.size();
   }
   for (const std::string& path : *before) list.gone += !now.count(path);
-  Log("rb3con: %d packages with %d songs, %d gone since the last time", int(list.packs.size()), int(songs), list.gone);
+  Log("rb3con: %d packages with %d songs, %d gone since the last time, in %.1f s%s", int(list.packs.size()), int(songs), list.gone,
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), anew ? " (every one read anew)" : "");
   return list;
 }
 

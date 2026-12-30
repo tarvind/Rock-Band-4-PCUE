@@ -874,7 +874,7 @@ class App {
   // and what is in them, read when the launcher opens, when a folder changes and when asked to.
   void Rb3conBoard(const ImRect& window);
   void PollRb3con();
-  void ReadRb3conFolders();
+  void ReadRb3conFolders(bool anew = false);  // anew: also the packages that look unchanged
   void BrowseRb3con();
   std::vector<std::filesystem::path> rb3con_folders_;
   Rb3conList rb3con_list_;

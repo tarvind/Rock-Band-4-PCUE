@@ -59,12 +59,12 @@ void App::BrowseRb3con() {
       holder, window_, nullptr, false);
 }
 
-void App::ReadRb3conFolders() {
+void App::ReadRb3conFolders(bool anew) {
   if (rb3con_reading_.valid()) {
     rb3con_again_ = true;  // a folder changed while they are read
     return;
   }
-  rb3con_reading_ = std::async(std::launch::async, [dir = exe_dir_] { return ReadRb3cons(dir); });
+  rb3con_reading_ = std::async(std::launch::async, [dir = exe_dir_, anew] { return ReadRb3cons(dir, anew); });
 }
 
 void App::PollRb3con() {
@@ -141,7 +141,7 @@ void App::Rb3conBoard(const ImRect& window) {
       spec.icon = Icon::kReset;
       const float check_w = PillWidth(spec, t_.rb3con_check);
       const ItemState check = PillButton("##rb3con_check", ImVec2(right - add_w - Px(12.0f) - check_w, y), spec, t_.rb3con_check, !reading);
-      if (check.pressed) ReadRb3conFolders();
+      if (check.pressed) ReadRb3conFolders(true);
       if (!reading) first_id = ImGui::GetItemID();
       choose("f", check.hovered, first_id);
     }

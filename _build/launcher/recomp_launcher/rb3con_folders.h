@@ -30,7 +30,9 @@ struct Rb3conList {
   int gone = 0;  // packages there when the launcher last closed, and no longer
   std::string error;  // the folders could not be read at all
 };
-// Reads the folders: a thread's work, a few seconds for thousands of songs.
-Rb3conList ReadRb3cons(const std::filesystem::path& exe_dir);
+// Reads the folders: a thread's work. Only the packages that are new or changed since the last time are opened (ForgeTool
+// keeps what it read next to the list, for the game's own start too); "anew" opens every one, a few seconds for thousands
+// of songs, more from a slow disk.
+Rb3conList ReadRb3cons(const std::filesystem::path& exe_dir, bool anew);
 
 }  // namespace launcher
