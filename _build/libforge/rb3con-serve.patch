@@ -1,8 +1,8 @@
 From e6b560c027e2a63c9df72dbd14ed5bcb0e406ec0 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:12:40 -0500
-Subject: [PATCH] ForgeTool: Rock Band 3 packages listed and converted song by
- song, for RB4.exe to play them where they are
+Subject: [PATCH 1/2] ForgeTool: Rock Band 3 packages listed and converted song
+ by song, for RB4.exe to play them where they are
 
 ---
  .../GameArchives/Library/STFS/STFSFile.cs     |  26 ++
@@ -503,6 +503,275 @@ index 53c2d22..7a90313 100644
    {
      static StructType vec3 = StructType.FromData(DTX.FromDtaString("define vec3 (props (x float) (y float) (z float))"));
      static StructType xfm_type = StructType.FromData(DTX.FromDtaString(
+-- 
+2.43.0
+
+
+From 08290c73829ebb14e99a8655d6efa8bcccda5fa2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 13:38:13 -0500
+Subject: [PATCH 2/2] ForgeTool: a Rock Band 3 package with an entry that is
+ hard to read keeps its songs; different songs of one name both played
+
+---
+ Dependencies/DtxCS/Library/DTX.cs  |  17 ++++
+ LibForge/ForgeTool/Rb3conServer.cs | 134 +++++++++++++++++++++++------
+ 2 files changed, 124 insertions(+), 27 deletions(-)
+
+diff --git a/Dependencies/DtxCS/Library/DTX.cs b/Dependencies/DtxCS/Library/DTX.cs
+index 9f91fec..1a3417f 100644
+--- a/Dependencies/DtxCS/Library/DTX.cs
++++ b/Dependencies/DtxCS/Library/DTX.cs
+@@ -81,6 +81,14 @@ namespace DtxCS
+     private static void ParseString(string data, DataArray root)
+     {
+       ParseState state = ParseState.whitespace;
++      // Nothing is defined: what is for a macro is left out, its #else kept (game_origin #ifdef CUSTOMSOURCE ...).
++      if (data.Contains("#if"))
++      {
++        data = System.Text.RegularExpressions.Regex.Replace(data,
++          @"#(ifn?def)\s+\w+\s(.*?)(?:#else\b(.*?))?#endif\b",
++          m => m.Groups[1].Value == "ifdef" ? m.Groups[3].Value : m.Groups[2].Value,
++          System.Text.RegularExpressions.RegexOptions.Singleline);
++      }
+       data += " "; // this ensures we parse the whole string...
+       DataArray current = root;
+       string tmp_literal = "";
+@@ -95,6 +103,15 @@ namespace DtxCS
+             switch (data[i])
+             {
+               case '\'':
++                // To its closing quote, whatever is between ('teenangst(m83)', 'Linos Melendi'); without one on its line,
++                // as before.
++                var close = data.IndexOfAny(new[] { '\'', '\n' }, i + 1);
++                if (close >= 0 && data[close] == '\'')
++                {
++                  current.AddNode(DataSymbol.Symbol(data.Substring(i + 1, close - i - 1)));
++                  i = close;
++                  break;
++                }
+                 tmp_literal = "";
+                 state = ParseState.in_symbol;
+                 break;
+diff --git a/LibForge/ForgeTool/Rb3conServer.cs b/LibForge/ForgeTool/Rb3conServer.cs
+index e13df27..d080c55 100644
+--- a/LibForge/ForgeTool/Rb3conServer.cs
++++ b/LibForge/ForgeTool/Rb3conServer.cs
+@@ -34,7 +34,10 @@ namespace ForgeTool
+ 
+     class Song
+     {
+-      public string Shortname, Name, Artist, Skipped;
++      public string Folder;     // its name in its package
++      public string Shortname;  // and in the game: the same in lower case, but for another song of that name
++      public string Name, Artist, Skipped;
++      public string Content;    // see ContentOf
+       public DataArray Dta;
+       public SongData Data;
+       public byte[] SongDta, MoggDta, MoggSong;
+@@ -96,11 +99,7 @@ namespace ForgeTool
+         using (var con = STFSPackage.OpenFile(GameArchives.Util.LocalFile(path)))
+         {
+           var root = SongsOf(con);
+-          var dta = DTX.FromPlainTextBytes(root.GetFile("songs.dta").GetBytes());
+-          for (var i = 0; i < dta.Count; i++)
+-          {
+-            if (dta[i] is DataArray entry) pack.Songs.Add(ReadSong(entry, root, pack));
+-          }
++          foreach (var entry in Entries(root.GetFile("songs.dta").GetBytes())) pack.Songs.Add(ReadSong(entry, root, pack));
+         }
+         if (pack.Songs.Count == 0) pack.Failed = "no songs in it";
+       }
+@@ -111,29 +110,73 @@ namespace ForgeTool
+       return pack;
+     }
+ 
+-    static Song ReadSong(DataArray dta, IDirectory root, Pack pack)
++    // The songs of a songs.dta, each as its own text: one that cannot be read does not take the others with it, and each is
++    // read in its own encoding (a pack made of several has both).
++    static List<string> Entries(byte[] bytes)
+     {
+-      var song = new Song { Dta = dta, Pack = pack, Name = "?", Artist = "" };
++      var latin1 = Encoding.GetEncoding(28591);  // each byte a character, and back
++      var start = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
++      var text = latin1.GetString(bytes, start, bytes.Length - start);
++      var entries = new List<string>();
++      int depth = 0, begin = 0;
++      void Add(int end)
++      {
++        var entry = text.Substring(begin, end - begin);
++        var utf8 = start == 3 || Regex.IsMatch(entry, @"\(\s*'?encoding'?\s+[""']?utf-?8", RegexOptions.IgnoreCase);
++        entries.Add((utf8 ? Encoding.UTF8 : Encoding.GetEncoding(1252)).GetString(latin1.GetBytes(entry)));
++      }
++      for (var i = 0; i < text.Length; i++)
++      {
++        switch (text[i])
++        {
++          case ';':
++            i = text.IndexOf('\n', i);
++            if (i < 0) i = text.Length;
++            break;
++          case '"':
++            i = text.IndexOf('"', i + 1);
++            if (i < 0) i = text.Length;
++            break;
++          case '\'':
++            var close = text.IndexOfAny(new[] { '\'', '\n' }, i + 1);
++            if (close >= 0 && text[close] == '\'') i = close;
++            break;
++          case '(':
++            if (depth++ == 0) begin = i;
++            break;
++          case ')':
++            if (depth > 0 && --depth == 0) Add(i + 1);
++            break;
++        }
++      }
++      if (depth > 0) Add(text.Length);
++      return entries;
++    }
++
++    static Song ReadSong(string text, IDirectory root, Pack pack)
++    {
++      // Its name first, for the list, should the rest not be readable.
++      var name = Regex.Match(text, @"\(\s*'?name'?\s+""([^""]*)""");
++      var song = new Song { Pack = pack, Name = name.Success ? name.Groups[1].Value : "?", Artist = "" };
+       try
+       {
++        var dta = song.Dta = (DataArray)DTX.FromDtaString(text)[0];
+         song.Name = dta.Array("name")?.String(1) ?? "?";
+         song.Artist = dta.Array("artist")?.String(1) ?? "";
+-        song.Shortname = dta.Array("song").Array("name").Any(1).Split('/').Last();
++        song.Folder = dta.Array("song").Array("name").Any(1).Split('/').Last();
+         song.Data = SongDataConverter.ToSongData(dta);
+-        var folder = root.GetDirectory(song.Shortname);
+-        folder.GetFile(song.Shortname + ".mid");
+-        var mogg = folder.GetFile(song.Shortname + ".mogg");
++        song.Shortname = song.Data.Shortname;
++        var folder = root.GetDirectory(song.Folder);
++        folder.GetFile(song.Folder + ".mid");
++        var mogg = folder.GetFile(song.Folder + ".mogg");
+         song.MoggSize = mogg.Size;
+         using (var stream = mogg.GetStream())
+         {
+           var version = ReadInt(stream);
+           if (version != 10) throw new Exception(version > 10 && version < 32 ? "its audio is encrypted" : "its audio cannot be read");
+-          var text = PkgCreator.MakeMoggDta(dta, -3.0f).ToFileString();
+-          song.MoggDta = Encoding.UTF8.GetBytes(TrimChannels(text, Channels(stream)));
++          var moggDta = PkgCreator.MakeMoggDta(dta, -3.0f).ToFileString();
++          song.MoggDta = Encoding.UTF8.GetBytes(TrimChannels(moggDta, Channels(stream)));
+         }
+-        // The very text con2folder writes.
+-        song.MoggSong = Encoding.UTF8.GetBytes(DTX.FromDtaString(
+-          $"(mogg_path \"{song.Shortname}.mogg\")\r\n(midi_path \"{song.Shortname}.rbmid\")\r\n").ToFileString());
+       }
+       catch (Exception e)
+       {
+@@ -191,8 +234,21 @@ namespace ForgeTool
+       }
+     }
+ 
+-    // Every package of the folders. A song that two packages have is played from the first; two songs with one number (24
+-    // bits of its name's hash) get two.
++    // What a song is, whatever it is called: its notes and the size of its audio.
++    static string ContentOf(Song song)
++    {
++      if (song.Content != null) return song.Content;
++      using (var con = STFSPackage.OpenFile(GameArchives.Util.LocalFile(song.Pack.Path)))
++      using (var md5 = System.Security.Cryptography.MD5.Create())
++      {
++        var notes = SongsOf(con).GetDirectory(song.Folder).GetFile(song.Folder + ".mid").GetBytes();
++        return song.Content = BitConverter.ToString(md5.ComputeHash(notes)).Replace("-", "").ToLowerInvariant() + song.MoggSize;
++      }
++    }
++
++    // Every package of the folders. The very same song in two packages is played from the first. Another one of the same name
++    // (another chart, or another song altogether) gets a name of its own, made of its notes: the game knows songs by their
++    // names. Two songs with one number (24 bits of the name's hash) get two.
+     static List<Pack> Scan(string foldersFile)
+     {
+       var packs = new List<Pack>();
+@@ -205,15 +261,36 @@ namespace ForgeTool
+         Find(folder, 0, found);
+         packs.AddRange(found.Where(paths.Add).Select(p => Read(p, folder)));
+       }
+-      var names = new Dictionary<string, Pack>(StringComparer.OrdinalIgnoreCase);
++      var names = new Dictionary<string, List<Song>>(StringComparer.OrdinalIgnoreCase);
+       var numbers = new HashSet<uint>();
+       var labels = new HashSet<string>();
+       foreach (var pack in packs)
+       {
+         foreach (var song in pack.Good.ToList())
+         {
+-          if (names.TryGetValue(song.Shortname, out var other)) song.Skipped = $"already in {other.Shown}";
+-          else names.Add(song.Shortname, pack);
++          if (!names.TryGetValue(song.Shortname, out var others))
++          {
++            names.Add(song.Shortname, new List<Song> { song });
++            continue;
++          }
++          try
++          {
++            var same = others.FirstOrDefault(o => ContentOf(o) == ContentOf(song));
++            if (same != null)
++            {
++              song.Skipped = $"the same chart as in {same.Pack.Shown}";
++              continue;
++            }
++          }
++          catch (Exception e)
++          {
++            song.Skipped = e.Message;
++            continue;
++          }
++          others.Add(song);
++          song.Shortname = song.Shortname.Substring(0, Math.Min(song.Shortname.Length, 48)) + "_" + song.Content.Substring(0, 6);
++          song.Data.Shortname = song.Shortname;
++          song.Data.SongId = (uint)((song.Shortname.GetHashCode() & 0xFFFFFF) + 90000000);  // as SongDataConverter's
+         }
+         var songs = pack.Good.ToList();
+         if (songs.Count == 0) continue;
+@@ -221,6 +298,9 @@ namespace ForgeTool
+         {
+           while (!numbers.Add(song.Data.SongId)) song.Data.SongId++;
+           song.SongDta = Bytes(s => SongDataWriter.WriteStream(song.Data, s));
++          // The very text con2folder writes.
++          song.MoggSong = Encoding.UTF8.GetBytes(DTX.FromDtaString(
++            $"(mogg_path \"{song.Shortname}.mogg\")\r\n(midi_path \"{song.Shortname}.rbmid\")\r\n").ToFileString());
+         }
+         var datas = songs.Select(s => s.Data).ToList();
+         pack.Label = PkgCreator.GenId(datas);
+@@ -325,25 +405,25 @@ namespace ForgeTool
+     {
+       using (var con = STFSPackage.OpenFile(GameArchives.Util.LocalFile(song.Pack.Path)))
+       {
+-        var folder = SongsOf(con).GetDirectory(song.Shortname);
++        var folder = SongsOf(con).GetDirectory(song.Folder);
+         switch (part)
+         {
+           case "audio":
+             // Where its bytes are in the package: "offset:length" each.
+-            return string.Join(" ", STFSPackage.ExtentsOf(folder.GetFile(song.Shortname + ".mogg")).Select(e => $"{e.Key}:{e.Value}"));
++            return string.Join(" ", STFSPackage.ExtentsOf(folder.GetFile(song.Folder + ".mogg")).Select(e => $"{e.Key}:{e.Value}"));
+           case "art":
+             File.WriteAllBytes(Path.Combine(work, "art"), Bytes(s => TextureWriter.WriteStream(
+-              TextureConverter.MiloPngToTexture(folder.GetFileAtPath($"gen/{song.Shortname}_keep.png_xbox").GetStream()), s)));
++              TextureConverter.MiloPngToTexture(folder.GetFileAtPath($"gen/{song.Folder}_keep.png_xbox").GetStream()), s)));
+             return "";
+           case "chart":
+-            var midi = MidiCS.MidiFileReader.FromBytes(folder.GetFile(song.Shortname + ".mid").GetBytes());
++            var midi = MidiCS.MidiFileReader.FromBytes(folder.GetFile(song.Folder + ".mid").GetBytes());
+             var hopo = song.Dta.Array("song").Array("hopo_threshold")?.Int(1) ?? 170;
+             File.WriteAllBytes(Path.Combine(work, "rbmid"), Bytes(s => RBMidWriter.WriteStream(RBMidConverter.ToRBMid(midi, hopo, null), s)));
+             File.WriteAllBytes(Path.Combine(work, "rbsong"), Bytes(s => new RBSongResourceWriter(s).WriteStream(RBSongConverter.MakeRBSong(song.Dta, midi))));
+             Lipsync lipsync;
+             try
+             {
+-              lipsync = LipsyncConverter.FromMilo(MiloFile.ReadFromStream(folder.GetFileAtPath($"gen/{song.Shortname}.milo_xbox").GetStream()));
++              lipsync = LipsyncConverter.FromMilo(MiloFile.ReadFromStream(folder.GetFileAtPath($"gen/{song.Folder}.milo_xbox").GetStream()));
+             }
+             catch (Exception)
+             {
 -- 
 2.43.0
 

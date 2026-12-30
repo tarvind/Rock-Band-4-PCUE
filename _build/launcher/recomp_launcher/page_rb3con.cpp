@@ -263,7 +263,7 @@ void App::Rb3conBoard(const ImRect& window) {
   const size_t at = chosen.size() > 1 && chosen[0] == 'p' ? size_t(std::stoul(chosen.substr(1))) : SIZE_MAX;
   if (at < rb3con_list_.packs.size()) {
     const Rb3conPack& pack = rb3con_list_.packs[at];
-    py = PanelHeading(inner, py, t_.rb3con_title, pack.shown, t_.rb3con_pack_text);
+    py = PanelHeading(inner, py, t_.rb3con_title, pack.shown, pack.failed.empty() ? t_.rb3con_pack_text : t_.rb3con_pack_failed);
     py += PanelFact(inner, py, t_.gx_dlc_file, pack.path, true);
     py += PanelFact(inner, py, t_.rb3con_songs, std::to_string(pack.songs.size()));
     if (!pack.failed.empty()) {

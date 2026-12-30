@@ -1063,6 +1063,7 @@ struct Texts {
       "Nothing is copied, and your files are not changed.";
   const char* rb3con_when = "Changes show in the game the next time it starts.";
   const char* rb3con_pack_text = "Its songs are in the game's song list, played from this file.";
+  const char* rb3con_pack_failed = "None of its songs can be played: the package could not be read.";
   const char* convert_songs_one = "1 song";
   const char* convert_songs_count = "%d songs";
   const char* convert_artist = "Artist";
