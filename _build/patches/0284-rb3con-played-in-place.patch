@@ -1,4 +1,4 @@
-From 762b207381b7ba31f80b910fb53dddf6353b0b92 Mon Sep 17 00:00:00 2001
+From 874f0cab825e4102030c0baeea8558e9482c2fa3 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:16:43 -0500
 Subject: [PATCH] rb4native: Rock Band 3 packages (CON files) played where they
@@ -6,14 +6,14 @@ Subject: [PATCH] rb4native: Rock Band 3 packages (CON files) played where they
 
 ---
  CMakeLists.txt                        |   2 +
- src/rb4native/host/content_scan.cpp   |  10 +
- src/rb4native/host/lib_appcontent.cpp |  20 +-
- src/rb4native/host/lib_files.cpp      |  72 +++-
- src/rb4native/host/rb3con.cpp         | 528 ++++++++++++++++++++++++++
- src/rb4native/host/rb3con.h           |  52 +++
+ src/rb4native/host/content_scan.cpp   |  11 +
+ src/rb4native/host/lib_appcontent.cpp |  21 +-
+ src/rb4native/host/lib_files.cpp      |  76 +++-
+ src/rb4native/host/rb3con.cpp         | 582 ++++++++++++++++++++++++++
+ src/rb4native/host/rb3con.h           |  61 +++
  src/rb4native/host/runtime.cpp        |   2 +
- src/rb4native/host/song_sources.cpp   |   4 +-
- 8 files changed, 681 insertions(+), 9 deletions(-)
+ src/rb4native/host/song_sources.cpp   |   5 +-
+ 8 files changed, 751 insertions(+), 9 deletions(-)
  create mode 100644 src/rb4native/host/rb3con.cpp
  create mode 100644 src/rb4native/host/rb3con.h
 
@@ -31,7 +31,7 @@ index f7d8554d..f9e94845 100644
      src/rb4native/host/discord_presence.cpp
      src/rb4native/host/drum_timing.cpp
 diff --git a/src/rb4native/host/content_scan.cpp b/src/rb4native/host/content_scan.cpp
-index a5d4851a..c9a8e065 100644
+index a5d4851a..d21fd6e9 100644
 --- a/src/rb4native/host/content_scan.cpp
 +++ b/src/rb4native/host/content_scan.cpp
 @@ -9,6 +9,7 @@
@@ -46,7 +46,7 @@ index a5d4851a..c9a8e065 100644
      return state >= 2 && state <= 4;
  }
  
-+std::atomic<bool> g_looks_through{false};
++std::atomic<bool> g_looks_through{false};  // what the state above was after the last poll, for the game's other threads
 +
  SYSV void PollContent(u8* content) {
      const auto poll = Game<SYSV void(u8*)>(kContentPoll);
@@ -67,11 +67,12 @@ index a5d4851a..c9a8e065 100644
  }
  
  // Its thread says that a call is through and only then writes what came of it. Asked once a frame nobody sees that;
-@@ -75,6 +80,11 @@ static_assert(sizeof(kDoneFirst) == sizeof(kResultFirst));
+@@ -75,6 +80,12 @@ static_assert(sizeof(kDoneFirst) == sizeof(kResultFirst));
  
  } // namespace
  
-+// Whether the game is looking through its add-ons now (lib_files.cpp).
++// Whether the game is looking through its add-ons now. It then asks for the size of every file in them, and lib_files.cpp
++// must not have a Rock Band 3 package's songs converted for that.
 +bool LooksThroughAddOns() {
 +    return g_looks_through;
 +}
@@ -80,7 +81,7 @@ index a5d4851a..c9a8e065 100644
      u64* slot = Game<u64>(kContentPollSlot);
      u8* through = Game<u8>(kThreadCallThrough);
 diff --git a/src/rb4native/host/lib_appcontent.cpp b/src/rb4native/host/lib_appcontent.cpp
-index 48d6c23a..0795b0cd 100644
+index 48d6c23a..e63107f7 100644
 --- a/src/rb4native/host/lib_appcontent.cpp
 +++ b/src/rb4native/host/lib_appcontent.cpp
 @@ -25,6 +25,7 @@
@@ -99,11 +100,12 @@ index 48d6c23a..0795b0cd 100644
  };
  
  std::mutex g_mutex;
-@@ -186,6 +188,17 @@ SYSV s32 sceAppContentInitialize(const OrbisAppContentInitParam* params,
+@@ -186,6 +188,18 @@ SYSV s32 sceAppContentInitialize(const OrbisAppContentInitParam* params,
              if (g_addons.size() > before) {
                  Log("add-ons: %zu from the launcher's DLC folder", g_addons.size() - before);
              }
-+            // The Rock Band 3 packages after them: one converted and installed too is the installed one.
++            // The Rock Band 3 packages after them (this waits until they are read). One that was also converted and installed
++            // has the same label: the installed one is played.
 +            const std::vector<std::string>& packages = rb3con::Labels();
 +            const size_t own = g_addons.size();
 +            for (size_t i = 0; i < packages.size(); ++i) {
@@ -117,7 +119,7 @@ index 48d6c23a..0795b0cd 100644
          }
          LoadLicenses(service_id, label);
      }
-@@ -260,9 +273,13 @@ SYSV s32 sceAppContentAddcontMount(u32 service_label, const OrbisNpUnifiedEntitl
+@@ -260,9 +274,13 @@ SYSV s32 sceAppContentAddcontMount(u32 service_label, const OrbisNpUnifiedEntitl
      if (!g_initialized) return kNotInitialized;
      if (service_label > 7 || !label || !mount_point) return kParameter;
      const Addon* a = Find(service_label, label);
@@ -125,14 +127,14 @@ index 48d6c23a..0795b0cd 100644
 +    if (!a || (a->folder.empty() && a->rb3con < 0)) return kNotFound;  // a license without content: nothing to mount
      std::snprintf(mount_point->data, sizeof(mount_point->data), "/addcont%zu",
                    size_t(a - g_addons.data()));
-+    if (a->rb3con >= 0) {
++    if (a->rb3con >= 0) {  // not a folder of this PC: rb3con.cpp answers for what is in it
 +        rb3con::Mount(mount_point->data, size_t(a->rb3con));
 +        return 0;
 +    }
      Common::Singleton<Core::FileSys::MntPoints>::Instance()->Mount(a->folder, mount_point->data, true);
      return 0;
  }
-@@ -271,6 +288,7 @@ SYSV s32 sceAppContentAddcontUnmount(const OrbisAppContentMountPoint* mount_poin
+@@ -271,6 +289,7 @@ SYSV s32 sceAppContentAddcontUnmount(const OrbisAppContentMountPoint* mount_poin
      if (!g_initialized) return kNotInitialized;
      if (!mount_point) return kParameter;
      const std::string point(mount_point->data, strnlen(mount_point->data, sizeof(mount_point->data)));
@@ -141,7 +143,7 @@ index 48d6c23a..0795b0cd 100644
      return 0;
  }
 diff --git a/src/rb4native/host/lib_files.cpp b/src/rb4native/host/lib_files.cpp
-index 0b8b7768..fd394689 100644
+index 0b8b7768..e98995c6 100644
 --- a/src/rb4native/host/lib_files.cpp
 +++ b/src/rb4native/host/lib_files.cpp
 @@ -27,6 +27,7 @@
@@ -168,10 +170,11 @@ index 0b8b7768..fd394689 100644
  };
  
  std::mutex g_mutex;
-@@ -224,6 +227,36 @@ void AppendDirent(std::vector<u8>& out, const std::string& name, bool directory,
+@@ -224,6 +227,38 @@ void AppendDirent(std::vector<u8>& out, const std::string& name, bool directory,
      std::memcpy(&out[at + 8], name.data(), name.size());
  }
  
++// Gives an open file the next number, past those that are sockets'.
 +s32 AddFile(std::shared_ptr<File> file) {
 +    std::lock_guard lock(g_mutex);
 +    if (g_next_fd == kFirstSocket) g_next_fd = kEndSockets;
@@ -180,7 +183,8 @@ index 0b8b7768..fd394689 100644
 +    return fd;
 +}
 +
-+// The same for a path in a Rock Band 3 package.
++// Open (below) for a path in a mounted Rock Band 3 package (rb3con.cpp): no file of this PC is opened, but the game has a
++// file's or a folder's descriptor like any other. They can only be read.
 +s32 OpenPackaged(const std::string& guest, s32 flags) {
 +    std::vector<rb3con::Entry> entries;
 +    const rb3con::Kind kind = rb3con::Find(guest, &entries);
@@ -197,7 +201,7 @@ index 0b8b7768..fd394689 100644
 +    } else {
 +        if (flags & O_DIRECTORY) return -kENOTDIR;
 +        file->data = rb3con::Open(guest);
-+        if (!file->data) return -kEIO;
++        if (!file->data) return -kENOENT;  // it cannot be converted: the game goes on as if there was none
 +    }
 +    return AddFile(std::move(file));
 +}
@@ -205,7 +209,7 @@ index 0b8b7768..fd394689 100644
  // Opens a file or directory; a file descriptor or a negative errno.
  s32 Open(const char* guest_path, s32 flags, s32 mode) {
      (void)mode;
-@@ -231,6 +264,7 @@ s32 Open(const char* guest_path, s32 flags, s32 mode) {
+@@ -231,6 +266,7 @@ s32 Open(const char* guest_path, s32 flags, s32 mode) {
      // The game's online connection makes its encryption keys from it (and goes on without it).
      const bool random = guest == "/dev/random" || guest == "/dev/urandom";
      if (!(flags & O_CREAT) && MissingGameFile(guest)) return -kENOENT;
@@ -213,7 +217,7 @@ index 0b8b7768..fd394689 100644
      const fs::path host = random ? fs::path{} : HostPath(guest);
      // Expert+ drums: the song's chart with the second kicks (expert_plus.cpp); the keys: the one with them (keys_chart.cpp).
      const fs::path read = ExpertPlusFile(KeysFile(host));
-@@ -276,11 +310,7 @@ s32 Open(const char* guest_path, s32 flags, s32 mode) {
+@@ -276,11 +312,7 @@ s32 Open(const char* guest_path, s32 flags, s32 mode) {
              DiscordNoteFile(host);
          }
      }
@@ -226,7 +230,7 @@ index 0b8b7768..fd394689 100644
  }
  
  s32 Close(s32 fd) {
-@@ -313,6 +343,12 @@ s64 Read(s32 fd, void* buffer, u64 size, s64 offset) {
+@@ -313,6 +345,12 @@ s64 Read(s32 fd, void* buffer, u64 size, s64 offset) {
                     : s64(bytes);
      }
      const s64 at = offset < 0 ? file->position : offset;
@@ -239,7 +243,7 @@ index 0b8b7768..fd394689 100644
      OVERLAPPED overlapped{};
      overlapped.Offset = DWORD(at);
      overlapped.OffsetHigh = DWORD(u64(at) >> 32);
-@@ -333,7 +369,7 @@ s64 Write(s32 fd, const void* buffer, u64 size, s64 offset) {
+@@ -333,7 +371,7 @@ s64 Write(s32 fd, const void* buffer, u64 size, s64 offset) {
          return s64(size);
      }
      auto file = Get(fd);
@@ -248,7 +252,7 @@ index 0b8b7768..fd394689 100644
      s64 at = offset < 0 ? file->position : offset;
      if (file->append && offset < 0) {
          LARGE_INTEGER length;
-@@ -360,7 +396,7 @@ s64 Seek(s32 fd, s64 offset, s32 whence) {
+@@ -360,7 +398,7 @@ s64 Seek(s32 fd, s64 offset, s32 whence) {
      } else if (whence == 2) {
          LARGE_INTEGER length{};
          if (file->handle != INVALID_HANDLE_VALUE) GetFileSizeEx(file->handle, &length);
@@ -257,11 +261,12 @@ index 0b8b7768..fd394689 100644
      } else if (whence != 0) {
          return -kEINVAL;
      }
-@@ -417,6 +453,17 @@ s32 StatPath(const fs::path& host, Stat* out) {
+@@ -417,6 +455,18 @@ s32 StatPath(const fs::path& host, Stat* out) {
      return 0;
  }
  
-+// What a file or folder of a Rock Band 3 package is, as StatPath says it. (2015: a time like any other.)
++// StatPath for a file or folder of a Rock Band 3 package. They have no times of their own; all have the same one, that of the
++// game's first day.
 +void StatPackaged(bool folder, s64 size, Stat* out) {
 +    std::memset(out, 0, sizeof(*out));
 +    out->mode = folder ? 0040777 : 0100666;
@@ -275,10 +280,11 @@ index 0b8b7768..fd394689 100644
  // ---- sceKernel* (SCE errors) ---------------------------------------------------------------
  
  s32 Sce(s64 result) {
-@@ -456,6 +503,13 @@ SYSV s32 sceKernelStat(const char* path, Stat* out) {
+@@ -456,6 +506,14 @@ SYSV s32 sceKernelStat(const char* path, Stat* out) {
          std::memset(out, 0, sizeof(*out));
          return SceError(kENOENT);
      }
++    // In a mounted Rock Band 3 package? Then the PC's folders are not asked.
 +    if (const rb3con::Kind kind = path ? rb3con::Find(path) : rb3con::Kind::NotOurs; kind != rb3con::Kind::NotOurs) {
 +        const bool file = kind == rb3con::Kind::File;
 +        StatPackaged(!file, file ? rb3con::SizeOf(path, LooksThroughAddOns()) : 0, out);
@@ -289,11 +295,11 @@ index 0b8b7768..fd394689 100644
      const fs::path host = HostPath(path ? path : "");
      if (host.empty()) return SceError(kENOENT);
      return Sce(StatPath(ExpertPlusFile(KeysFile(host)), out));
-@@ -463,6 +517,10 @@ SYSV s32 sceKernelStat(const char* path, Stat* out) {
+@@ -463,6 +521,10 @@ SYSV s32 sceKernelStat(const char* path, Stat* out) {
  SYSV s32 sceKernelFstat(s32 fd, Stat* out) {
      auto file = Get(fd);
      if (!file) return SceError(kEBADF);
-+    if (file->data || (file->directory && file->host_path.empty())) {
++    if (file->data || (file->directory && file->host_path.empty())) {  // of a Rock Band 3 package
 +        StatPackaged(file->directory, file->data ? file->data->Size() : 0, out);
 +        return 0;
 +    }
@@ -302,10 +308,10 @@ index 0b8b7768..fd394689 100644
  SYSV s32 sceKernelFsync(s32 fd) {
 diff --git a/src/rb4native/host/rb3con.cpp b/src/rb4native/host/rb3con.cpp
 new file mode 100644
-index 00000000..d5ea0efc
+index 00000000..f9db6ed2
 --- /dev/null
 +++ b/src/rb4native/host/rb3con.cpp
-@@ -0,0 +1,528 @@
+@@ -0,0 +1,582 @@
 +// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
@@ -321,11 +327,16 @@ index 00000000..d5ea0efc
 +//                       converted when the game opens them
 +//
 +// ForgeTool (forgetool\, the Convert tab's converter) reads the packages and converts, as a process that lives as long
-+// as the game ("rb3con-serve": Rb3conServer.cs). It writes the index (Load), says "ready", and then answers a line for
-+// each it is asked: "audio 12", "art 12", "chart 12" for song 12. Nothing is kept: what is in the folders at the start is
-+// what the game has.
++// as the game ("rb3con-serve": Rb3conServer.cs, which has the reasons for what is given to the game and how). It writes the
++// index (Load), says "ready", and then answers a line for each it is asked: "audio 12", "art 12", "chart 12" for song 12.
++//
++// Threads. ReadPackages runs on one of its own and fills g_packages, g_labels and g_numbers; Labels waits for it, and the
++// game cannot mount an add-on before it has the labels. So whoever finds a mount (Locate) finds all of them complete, and
++// nothing changes them after that. The game opens files on several threads: ForgeTool is asked by one at a time
++// (g_tool_mutex), and what it has converted is written and read under that too.
 +
 +#include <array>
++#include <atomic>
 +#include <charconv>
 +#include <chrono>
 +#include <cstring>
@@ -350,8 +361,8 @@ index 00000000..d5ea0efc
 +using Clock = std::chrono::steady_clock;
 +
 +constexpr u32 kIndexMagic = 0x31434252;  // "RBC1"
-+constexpr s64 kArtSize = 44016;          // of a picture as it is converted: 256x256 and its smaller ones
 +
++// A file in memory.
 +class Bytes final : public Data {
 +public:
 +    explicit Bytes(std::string bytes) : bytes_(std::move(bytes)) {}
@@ -367,7 +378,9 @@ index 00000000..d5ea0efc
 +    const std::string bytes_;
 +};
 +
-+// A file inside a package: runs of it, one after the other.
++// A file inside a package, read out of it as the game reads it: a mogg, tens of MB. A package is made of blocks of 4 KB,
++// with blocks of checksums between them, so the file is in pieces ("runs"). It has its own handle to the package, which
++// leaves the package to every other program.
 +class Runs final : public Data {
 +public:
 +    struct Run {
@@ -402,36 +415,42 @@ index 00000000..d5ea0efc
 +};
 +
 +struct Song {
-+    std::string name;
-+    std::shared_ptr<const Data> songdta, mogg_dta, moggsong;
++    std::string name;                                         // its folder's, and its files' without their endings
++    std::shared_ptr<const Data> songdta, mogg_dta, moggsong;  // from the index
 +    s64 mogg_size = 0;
-+    bool art = false;
-+    u32 number = 0;  // ForgeTool's
-+    // Converted: kept until the game ends.
++    std::atomic<bool> art{false};  // whether it has a picture; no more when that cannot be converted
++    u32 number = 0;                // what ForgeTool knows it by
++    // Converted, all three at once (ConvertChart), and kept until the game ends: about 1 MB a song played.
 +    std::shared_ptr<const Data> rbmid, rbsong, lipsync;
-+    bool failed = false;
++    bool failed = false;  // not to be tried again
 +};
 +
++// An add-on: a package, or some of the songs of one.
 +struct Package {
 +    fs::path path;
-+    std::shared_ptr<const Data> sfo;
++    std::shared_ptr<const Data> sfo;  // its sce_sys/param.sfo
 +    std::map<std::string, std::unique_ptr<Song>> songs;  // by their names in lower case
 +};
 +
 +std::vector<std::unique_ptr<Package>> g_packages;
-+std::vector<std::string> g_labels;
-+std::unordered_set<s32> g_numbers;
-+std::shared_future<void> g_reading;
++std::vector<std::string> g_labels;     // of g_packages, in the same order
++std::unordered_set<s32> g_numbers;     // of all their songs, as the game has them
++std::shared_future<void> g_reading;    // not valid when there is nothing to read
 +
 +std::mutex g_mounts_mutex;
-+std::unordered_map<std::string, size_t> g_mounts;  // "/addcont12"
++std::unordered_map<std::string, size_t> g_mounts;  // "/addcont12" -> its place in g_packages
 +
 +// ForgeTool's process, asked by one thread at a time.
 +std::mutex g_tool_mutex;
 +HANDLE g_to_tool = nullptr, g_from_tool = nullptr;
-+std::string g_unread;
-+fs::path g_work;
++std::string g_unread;  // what came of its lines after the last whole one
++fs::path g_work;       // where it leaves what it converts
 +
++// The picture converted last. The game asks for its size and then opens it: converted once for both.
++u32 g_art_of = UINT32_MAX;  // a song's number
++std::shared_ptr<const Data> g_art;
++
++// A path of the game's as they are compared here: its letters small, its slashes one kind.
 +std::string Lower(std::string_view text) {
 +    std::string out(text);
 +    for (char& c : out) {
@@ -451,7 +470,8 @@ index 00000000..d5ea0efc
 +    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 +}
 +
-+// The process, its ends of the pipes and a job that ends it with the game, however that ends.
++// Starts ForgeTool with two pipes, its standard input and output, and in a job: Windows ends it with the game, however that
++// ends. (g_tool_mutex held.)
 +bool StartTool(const fs::path& program, const std::vector<fs::path>& arguments) {
 +    std::wstring command = L"\"" + program.wstring() + L"\" rb3con-serve";
 +    for (const fs::path& argument : arguments) command += L" \"" + argument.wstring() + L"\"";
@@ -492,7 +512,7 @@ index 00000000..d5ea0efc
 +    return true;
 +}
 +
-+// Its next line; false when it has ended.
++// ForgeTool's next line, waited for; false when it has ended.
 +bool ReadLine(std::string& line) {
 +    for (;;) {
 +        if (const size_t end = g_unread.find('\n'); end != std::string::npos) {
@@ -508,7 +528,9 @@ index 00000000..d5ea0efc
 +    }
 +}
 +
-+// What it says to a question, without its "ok"; none when it failed. (g_tool_mutex held.)
++// Asks for a part of a song ("audio", "art", "chart") and waits: what ForgeTool answers after "ok", or false when it could
++// not do it, which the log then says. Once ForgeTool has ended, always false: no song of a package can be loaded any more,
++// and the game goes on with the others. (g_tool_mutex held.)
 +bool Ask(const char* part, const Song& song, std::string& answer) {
 +    if (!g_to_tool) return false;
 +    const Clock::time_point start = Clock::now();
@@ -518,7 +540,8 @@ index 00000000..d5ea0efc
 +    if (!WriteFile(g_to_tool, question.data(), DWORD(question.size()), &written, nullptr) || !ReadLine(line)) {
 +        Log("rb3con: ForgeTool has ended: no more songs of packages");
 +        CloseHandle(g_to_tool);
-+        g_to_tool = nullptr;
++        CloseHandle(g_from_tool);
++        g_to_tool = g_from_tool = nullptr;
 +        return false;
 +    }
 +    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
@@ -531,6 +554,7 @@ index 00000000..d5ea0efc
 +    return true;
 +}
 +
++// Reads the index: numbers, and texts after their sizes. Past its end everything is 0 and `good` false.
 +struct Reader {
 +    const std::string& data;
 +    size_t at = 0;
@@ -557,7 +581,8 @@ index 00000000..d5ea0efc
 +    }
 +};
 +
-+// The index ForgeTool wrote (Rb3conServer.cs, Serve).
++// The index that ForgeTool wrote (its layout: Rb3conServer.cs, Serve). The songs' places in it are the numbers ForgeTool is
++// asked by.
 +bool Load(const std::string& data) {
 +    Reader in{data};
 +    if (in.Number<u32>() != kIndexMagic) return false;
@@ -572,7 +597,7 @@ index 00000000..d5ea0efc
 +            auto song = std::make_unique<Song>();
 +            song->name = in.Text();
 +            const std::string songdta = in.Text();
-+            if (s32 id = 0; songdta.size() >= 8) {
++            if (s32 id = 0; songdta.size() >= 8) {  // its number in the game: 4 bytes at 4
 +                std::memcpy(&id, songdta.data() + 4, 4);
 +                g_numbers.insert(id);
 +            }
@@ -591,6 +616,7 @@ index 00000000..d5ea0efc
 +    return in.good;
 +}
 +
++// The reading that Start began: ForgeTool started, its index read. Whatever fails, the game starts without the packages.
 +void ReadPackages(const fs::path& folders) {
 +    std::lock_guard lock(g_tool_mutex);
 +    const Clock::time_point start = Clock::now();
@@ -609,6 +635,7 @@ index 00000000..d5ea0efc
 +        Log("rb3con: ForgeTool's index cannot be read");
 +        g_packages.clear();
 +        g_labels.clear();
++        g_numbers.clear();
 +        return;
 +    }
 +    Log("rb3con: %s, in %.1f s", line.c_str() + 6, std::chrono::duration<double>(Clock::now() - start).count());
@@ -620,8 +647,10 @@ index 00000000..d5ea0efc
 +    std::string rest;  // lower case, no slash at either end
 +};
 +
++// Which of the packages a path is in. The mounts are looked at first and nothing else: until there is one, ReadPackages may
++// still be filling g_packages.
 +bool Locate(std::string_view guest, Place& place) {
-+    if (g_packages.empty() || !guest.starts_with("/addcont")) return false;
++    if (!guest.starts_with("/addcont")) return false;
 +    const std::string path = Lower(guest);
 +    const size_t end = std::min(path.find('/', 1), path.size());
 +    {
@@ -638,6 +667,7 @@ index 00000000..d5ea0efc
 +    return true;
 +}
 +
++// The files of a song.
 +enum class Part { None, SongDta, MoggDta, MoggSong, Mogg, RbMid, RbSong, Lipsync, Art };
 +constexpr std::array<std::pair<std::string_view, Part>, 8> kParts{{
 +    {".songdta_ps4", Part::SongDta}, {".mogg.dta", Part::MoggDta},     {".moggsong", Part::MoggSong},
@@ -645,28 +675,49 @@ index 00000000..d5ea0efc
 +    {".lipsync_ps4", Part::Lipsync}, {".png_ps4", Part::Art},
 +}};
 +
-+// "songs/<name>/<name>.<part>": the song and the part.
++// A song that has the name of one of the disc's or of an installed add-on goes by its name and this (Rb3conServer.cs, Scan).
++constexpr std::string_view kOtherName = "_con";
++
++// The song of a name in small letters. By either name: the game notes a song's name with the saves and keeps to it, while
++// the add-on that made the difference may have been installed or removed since.
++Song* SongOf(const Package& package, const std::string& name) {
++    auto song = package.songs.find(name);
++    if (song == package.songs.end()) {
++        song = package.songs.find(name.ends_with(kOtherName) ? name.substr(0, name.size() - kOtherName.size())
++                                                             : name + std::string(kOtherName));
++    }
++    return song != package.songs.end() ? song->second.get() : nullptr;
++}
++
++// "songs/<name>/<name>.<part>": the song and which file of it; Part::None for its folder. Null when there is no such file.
 +Song* FindSong(const Place& place, Part& part) {
 +    part = Part::None;
 +    if (!place.rest.starts_with("songs/")) return nullptr;
 +    const std::string_view rest = std::string_view(place.rest).substr(6);
 +    const size_t slash = rest.find('/');
-+    const std::string name(rest.substr(0, slash));
-+    const auto song = place.package->songs.find(name);
-+    if (song == place.package->songs.end()) return nullptr;
-+    if (slash == std::string_view::npos) return song->second.get();
-+    const std::string_view file = rest.substr(slash + 1);
-+    if (!file.starts_with(name)) return nullptr;
-+    for (const auto& [ending, which] : kParts) {
-+        if (file.substr(name.size()) != ending) continue;
-+        if (which == Part::Art && !song->second->art) return nullptr;
++    const std::string folder(rest.substr(0, slash));
++    Song* const song = SongOf(*place.package, folder);
++    if (!song || slash == std::string_view::npos) return song;
++    // The file's name, before its ending, is the folder's; or the song's own, which its .moggsong has for its .mogg.
++    std::string_view file = rest.substr(slash + 1);
++    const std::string own = Lower(song->name);
++    std::string_view ending;
++    if (file.starts_with(own) && file.substr(own.size()).starts_with('.')) {
++        ending = file.substr(own.size());
++    } else if (file.starts_with(folder)) {
++        ending = file.substr(folder.size());
++    }
++    for (const auto& [text, which] : kParts) {
++        if (ending != text) continue;
++        if (which == Part::Art && !song->art) return nullptr;
 +        part = which;
-+        return song->second.get();
++        return song;
 +    }
 +    return nullptr;
 +}
 +
-+// The chart, the venue and the lip-sync, all at once: the game opens one after the other.
++// The chart, the venue and the lip-sync, all at once: the game opens one after the other. The first of them waits, 25 to
++// 250 ms as measured, a small part of what loading a song takes.
 +bool ConvertChart(Song& song) {
 +    std::lock_guard lock(g_tool_mutex);
 +    if (song.rbmid) return true;
@@ -681,6 +732,7 @@ index 00000000..d5ea0efc
 +    return true;
 +}
 +
++// A song's mogg in its package. ForgeTool says where: "offset:length offset:length ...".
 +std::shared_ptr<const Data> OpenAudio(const Package& package, const Song& song) {
 +    std::string answer;
 +    {
@@ -710,10 +762,18 @@ index 00000000..d5ea0efc
 +    return std::make_shared<Runs>(file, std::move(runs));
 +}
 +
-+std::shared_ptr<const Data> OpenArt(const Song& song) {
++// A song's picture. One that cannot be converted is as good as none: from then on the song has no such file.
++std::shared_ptr<const Data> OpenArt(Song& song) {
 +    std::lock_guard lock(g_tool_mutex);
++    if (g_art && g_art_of == song.number) return g_art;
 +    std::string answer;
-+    return Ask("art", song, answer) ? std::make_shared<Bytes>(ReadWhole(g_work / "art")) : nullptr;
++    if (!Ask("art", song, answer)) {
++        song.art = false;
++        return nullptr;
++    }
++    g_art = std::make_shared<Bytes>(ReadWhole(g_work / "art"));
++    g_art_of = song.number;
++    return g_art;
 +}
 +
 +} // namespace
@@ -726,7 +786,7 @@ index 00000000..d5ea0efc
 +        const size_t first = line.find_first_not_of(" \t\r");
 +        any |= first != std::string::npos && line[first] != '#';
 +    }
-+    if (!any) return;
++    if (!any) return;  // no folder: no process, and nothing is any different from before
 +    g_reading = std::async(std::launch::async, ReadPackages, folders).share();
 +}
 +
@@ -761,7 +821,7 @@ index 00000000..d5ea0efc
 +        return Kind::Folder;
 +    }
 +    if (place.rest == "sce_sys/param.sfo") return Kind::File;
-+    if (place.rest == "songs") {
++    if (place.rest == "songs") {  // the game reads this one to find the add-on's songs
 +        for (const auto& [key, song] : place.package->songs) add(song->name, true);
 +        return Kind::Folder;
 +    }
@@ -769,6 +829,7 @@ index 00000000..d5ea0efc
 +    const Song* song = FindSong(place, part);
 +    if (!song) return Kind::Missing;
 +    if (part != Part::None) return Kind::File;
++    // A song's folder.
 +    for (const auto& [ending, which] : kParts) {
 +        if (which != Part::Art || song->art) add(song->name + std::string(ending), false);
 +    }
@@ -781,16 +842,15 @@ index 00000000..d5ea0efc
 +    Part part;
 +    if (place.rest == "sce_sys/param.sfo") return place.package->sfo->Size();
 +    const Song* song = FindSong(place, part);
-+    if (!song) return 0;
++    if (!song || part == Part::None) return 0;
 +    switch (part) {
 +    case Part::Mogg:
 +        return song->mogg_size;
 +    case Part::Art:
-+        return kArtSize;
 +    case Part::RbMid:
 +    case Part::RbSong:
 +    case Part::Lipsync:
-+        // Thousands of them would take minutes: that it is there is all the game asks then.
++        // To convert thousands of them would take minutes: that it is there is all the game asks then.
 +        if (looking) return 1;
 +        break;
 +    default:
@@ -836,15 +896,18 @@ index 00000000..d5ea0efc
 +} // namespace rb4::rb3con
 diff --git a/src/rb4native/host/rb3con.h b/src/rb4native/host/rb3con.h
 new file mode 100644
-index 00000000..f8fa06cd
+index 00000000..25cc8e99
 --- /dev/null
 +++ b/src/rb4native/host/rb3con.h
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,61 @@
 +// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
-+// Rock Band 3 packages (CON files) played where they are: the folders of rb4_rb3con.txt beside the executable, one a
-+// line. See rb3con.cpp.
++// Rock Band 3 packages (CON files) played where they are: every one in the folders that rb4_rb3con.txt beside the
++// executable names, a folder a line (the launcher's "RB3CON Songs" writes it). To the game they are add-ons.
++//
++// Who calls what: runtime.cpp starts the reading; lib_appcontent.cpp lists, mounts and unmounts them; lib_files.cpp asks
++// for every path the game opens or looks at; song_sources.cpp asks whose a song is.
 +
 +#pragma once
 +
@@ -857,7 +920,8 @@ index 00000000..f8fa06cd
 +
 +namespace rb4::rb3con {
 +
-+/// A file that is no file of this PC: its bytes, or where they are in a package.
++/// The contents of a file that the game has open but this PC has not: bytes in memory, or a part of a package. It can be
++/// read by several threads at once.
 +class Data {
 +public:
 +    virtual ~Data() = default;
@@ -866,13 +930,16 @@ index 00000000..f8fa06cd
 +    virtual s64 Read(void* buffer, u64 size, s64 offset) const = 0;
 +};
 +
-+/// Reads the packages' songs, on a process of its own: called as early as can be. Nothing without folders.
++/// Begins to read the packages' songs, on a thread and in a process of its own: called as early as can be, so that it is
++/// done when the game first asks for its add-ons. Nothing when no folder is named.
 +void Start();
 +
 +/// The add-ons the packages are to the game: their entitlement labels, in the order Mount counts them. Waits for the
 +/// reading that Start began.
 +const std::vector<std::string>& Labels();
 +
++/// Puts an add-on, by its place in Labels, where the game wants it ("/addcont12"), and takes it away again. Taking away what
++/// is none of these does nothing.
 +void Mount(const std::string& guest, size_t package);
 +void Unmount(const std::string& guest);
 +
@@ -881,9 +948,11 @@ index 00000000..f8fa06cd
 +    std::string name;
 +    bool folder;
 +};
-+/// What a path of the game's is in the mounted packages. NotOurs: in none of them.
++/// What a path of the game's is. NotOurs: not in a mounted one of these, so it is looked for as any other. Missing: in one,
++/// but there is no such file. Of a folder, what is in it goes to `entries`.
 +Kind Find(std::string_view guest, std::vector<Entry>* entries = nullptr);
-+/// Its size. A chart not converted yet is, unless the game is only looking through its add-ons.
++/// A file's size; 0 when there is none. For what is still to be converted that means to convert it, unless the game is only
++/// looking through its add-ons (`looking`): it then asks this of every file there is, and only whether it is there matters.
 +s64 SizeOf(std::string_view guest, bool looking);
 +/// The file; null when it could not be read or converted.
 +std::shared_ptr<const Data> Open(std::string_view guest);
@@ -893,7 +962,7 @@ index 00000000..f8fa06cd
 +
 +} // namespace rb4::rb3con
 diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
-index 8cc871c9..896b7194 100644
+index 8cc871c9..a868d361 100644
 --- a/src/rb4native/host/runtime.cpp
 +++ b/src/rb4native/host/runtime.cpp
 @@ -32,6 +32,7 @@
@@ -908,12 +977,12 @@ index 8cc871c9..896b7194 100644
      InstallDrumTiming(g_image.base);
      InstallExpertPlus(g_image.base);
      PatchContentScan();
-+    rb3con::Start();
++    rb3con::Start();  // reads while the rest starts
      g_prepared = true;
  }
  
 diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
-index b0cd1d54..34d548be 100644
+index b0cd1d54..f4220980 100644
 --- a/src/rb4native/host/song_sources.cpp
 +++ b/src/rb4native/host/song_sources.cpp
 @@ -44,6 +44,7 @@
@@ -924,12 +993,13 @@ index b0cd1d54..34d548be 100644
  #include "rb4native/host/keys_chart.h"
  #include "rb4/hooks.h"
  #include "rb4/launcher_mode.h"
-@@ -595,7 +596,8 @@ std::string CharterOfSong(s32 id) {
+@@ -595,7 +596,9 @@ std::string CharterOfSong(s32 id) {
      std::lock_guard lock(g_mutex);
      if (!g_charters_known || id == 0) return {};
      const auto it = g_charters.find(id);
 -    return it != g_charters.end() ? it->second : std::string(kHarmonix);
 +    if (it != g_charters.end()) return it->second;
++    // Neither of an installed add-on nor of a Rock Band 3 package: the disc's. Who charted a package's is not known here.
 +    return rb3con::HasSong(id) ? std::string() : std::string(kHarmonix);
  }
  

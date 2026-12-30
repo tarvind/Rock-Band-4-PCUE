@@ -18,6 +18,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
+// Paths are UTF-8 in the files and in what the launcher shows, whatever Windows' own code page is.
 std::string Utf8(const fs::path& path) {
   const std::u8string text = path.u8string();
   return std::string(text.begin(), text.end());
@@ -27,7 +28,9 @@ fs::path PathOfUtf8(const std::string& text) { return fs::path(std::u8string(tex
 
 fs::path FoldersFile(const fs::path& exe_dir) { return exe_dir / "rb4_rb3con.txt"; }
 
-// ForgeTool's list: "P<TAB>path<TAB>name shown<TAB>why not" a package, "S<TAB>title<TAB>artist<TAB>why not" each song.
+// ForgeTool's list (Rb3conServer.cs, List): "P<TAB>path<TAB>name shown<TAB>why not" a package, and after it
+// "S<TAB>title<TAB>artist<TAB>why not" each of its songs. The last field is empty when all is well. A line of any other kind is
+// passed over.
 std::vector<Rb3conPack> Parse(const fs::path& file) {
   std::vector<Rb3conPack> packs;
   std::ifstream in(file, std::ios::binary);
@@ -51,6 +54,7 @@ std::vector<Rb3conPack> Parse(const fs::path& file) {
 
 }  // namespace
 
+// Lines that begin with # are remarks.
 std::vector<fs::path> Rb3conFolders(const fs::path& exe_dir) {
   std::vector<fs::path> folders;
   std::ifstream in(FoldersFile(exe_dir), std::ios::binary);
@@ -72,7 +76,8 @@ Rb3conList ReadRb3cons(const fs::path& exe_dir, bool anew) {
   Rb3conList list;
   const fs::path work = GameUserDataFolder(exe_dir) / "rb3con";
   const fs::path file = work / "list.txt", log = work / "list.log";
-  // What was there when the launcher last closed: the list it left, read before the first one of this run replaces it.
+  // What was there when the launcher last closed: the list it left, read before the first one of this run replaces it. What
+  // is not in it is marked new, for as long as this run lasts.
   static std::mutex mutex;
   static std::optional<std::set<std::string>> before;
   std::lock_guard lock(mutex);
@@ -85,6 +90,7 @@ Rb3conList ReadRb3cons(const fs::path& exe_dir, bool anew) {
     fs::remove(file, ec);
     return list;
   }
+  // The old list goes first: one that is there afterwards is this reading's.
   fs::create_directories(work, ec);
   fs::remove(file, ec);
   fs::remove(log, ec);
@@ -93,7 +99,7 @@ Rb3conList ReadRb3cons(const fs::path& exe_dir, bool anew) {
     list.error = "ForgeTool is missing: it belongs in the forgetool folder next to the launcher.";
     return list;
   }
-  static const std::atomic<bool> never{false};
+  static const std::atomic<bool> never{false};  // it is not stopped: it only reads, for seconds
   std::vector<std::string> args{"rb3con-list", "@0", "@1"};
   if (anew) args.push_back("anew");
   const int code = RunTool(tool, {FoldersFile(exe_dir), file}, args, log, never, list.error);
@@ -107,6 +113,7 @@ Rb3conList ReadRb3cons(const fs::path& exe_dir, bool anew) {
   std::set<std::string> now;
   size_t songs = 0;
   for (Rb3conPack& pack : list.packs) {
+    // (With no list from before, everything would be new: then nothing is marked.)
     pack.is_new = !before->empty() && !before->count(pack.path);
     now.insert(pack.path);
     songs += pack.songs.size();

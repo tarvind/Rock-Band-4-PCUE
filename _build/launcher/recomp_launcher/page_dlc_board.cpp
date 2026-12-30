@@ -92,7 +92,8 @@ void App::DlcSections(const ImRect& window) {
   };
   std::vector<Section> sections = {{Page::kDlc, t_.gx_dlc_official, Icon::kPackage}};
 #ifdef GAME_PS4_TITLE_ID
-  // A PlayStation 4 game: its Clone Hero songs and its songs to convert, in the pages a module would have.
+  // A PlayStation 4 game: its Clone Hero songs, its Rock Band 3 packages and its songs to convert, in the pages a module
+  // would have.
   sections.push_back({Page::kDlcImport, t_.clone_hero_title, Icon::kFolder});
   sections.push_back({Page::kDlcRb3con, t_.rb3con_title, Icon::kDisc});
   sections.push_back({Page::kDlcCustom, t_.dlc_card_convert, Icon::kSparkles});

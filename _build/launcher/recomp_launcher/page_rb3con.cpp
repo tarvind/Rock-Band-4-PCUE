@@ -1,5 +1,9 @@
 // A PlayStation 4 game's DLC tab, its section of Rock Band 3 packages (rb3con_folders.h): the folders the game plays them
-// from, and what is in them. GXNova's board, as the sections beside it (page_convert.cpp).
+// from, and what is in them. GXNova's board, as the sections beside it (page_convert.cpp): on the left the folders and under
+// them the packages found, each opening to its songs; on the right a panel for the package chosen, or how it works.
+//
+// The folders are read by ForgeTool on a thread (ReadRb3cons), when the launcher opens, when a folder comes or goes, and with
+// Check now. Until it is done the page shows what was found before.
 
 #include <SDL3/SDL_dialog.h>
 
@@ -30,8 +34,10 @@ std::string Utf8Of(const std::filesystem::path& path) {
   return std::string(text.begin(), text.end());
 }
 
+// "1 song", "2 songs".
 std::string Counted(int n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
 
+// The board's measures and its types of text: the ones of the sections beside it.
 constexpr float kTop = 150.0f, kBottom = 90.0f, kLeft = 402.0f, kPanelWidth = 550.0f, kMargin = 72.0f, kGap = 40.0f;
 constexpr Type kTitle{Font::kTitle, 44, -0.02f};
 constexpr Type kIntro{Font::kUiRegular, 20};
@@ -44,6 +50,7 @@ constexpr ImU32 kRowText = Hex(0xE9E1DC);
 
 }  // namespace
 
+// Add folder: Windows' own dialog.
 void App::BrowseRb3con() {
   // As BrowseDlc: the dialog answers on a thread of its own, PollRb3con takes the folder.
   auto* holder = new std::shared_ptr<DialogResult>(rb3con_dialog_);
@@ -59,6 +66,7 @@ void App::BrowseRb3con() {
       holder, window_, nullptr, false);
 }
 
+// Begins a reading, or has another one follow the one that is going on.
 void App::ReadRb3conFolders(bool anew) {
   if (rb3con_reading_.valid()) {
     rb3con_again_ = true;  // a folder changed while they are read
@@ -67,6 +75,7 @@ void App::ReadRb3conFolders(bool anew) {
   rb3con_reading_ = std::async(std::launch::async, [dir = exe_dir_, anew] { return ReadRb3cons(dir, anew); });
 }
 
+// Once a frame, whatever page is open: begins the first reading, takes a folder that was chosen and a reading that is done.
 void App::PollRb3con() {
 #ifdef GAME_PS4_TITLE_ID
   if (!rb3con_started_) {
@@ -98,6 +107,7 @@ void App::PollRb3con() {
 #endif
 }
 
+// The page.
 void App::Rb3conBoard(const ImRect& window) {
   ImGuiContext& g = *GImGui;
   const float top = window.Min.y + Px(kTop);
@@ -106,6 +116,7 @@ void App::Rb3conBoard(const ImRect& window) {
   const ImRect panel(ImVec2(window.Max.x - Px(kMargin + kPanelWidth), top), ImVec2(window.Max.x - Px(kMargin), bottom));
   const float right = panel.Min.x - Px(kGap);
   const bool reading = rb3con_reading_.valid();
+  // What the panel is about: "p12" a package, "d0" a folder's bin, "f" the buttons. What the pointer is on, or the focus.
   std::string& chosen = ps4_board_chosen_;
   ImGuiID chosen_id = 0;
   auto choose = [&](const std::string& key, bool hovered, ImGuiID id) {
@@ -120,7 +131,7 @@ void App::Rb3conBoard(const ImRect& window) {
   y += Px(22.0f);
 
   // --- The folders, each with its bin, and Add folder… and Check now at their right ---
-  std::vector<std::array<ImGuiID, 2>> nav;
+  std::vector<std::array<ImGuiID, 2>> nav;  // a line of the page each, for up and down (its left and right end)
   {
     PillSpec spec = SoftPill(PadButton::kA);
     spec.has_key = false;
@@ -148,7 +159,7 @@ void App::Rb3conBoard(const ImRect& window) {
     nav.push_back({first_id, add_id});
     y += Px(44.0f + 12.0f);
   }
-  size_t dropped = SIZE_MAX;
+  size_t dropped = SIZE_MAX;  // the folder whose bin was pressed: taken out at the end, as the list is drawn from until then
   for (size_t i = 0; i < rb3con_folders_.size(); ++i) {
     const ImRect r(ImVec2(left, y), ImVec2(right, y + Px(52.0f)));
     ImGui::PushID(int(i));
@@ -171,7 +182,7 @@ void App::Rb3conBoard(const ImRect& window) {
     y = r.Max.y + Px(6.0f);
   }
 
-  // --- The packages ---
+  // --- The packages: how many, then each, with its songs under it when it is open ---
   y += Px(20.0f);
   int songs = 0, left_out = 0;
   for (const Rb3conPack& pack : rb3con_list_.packs) {
@@ -277,6 +288,7 @@ void App::Rb3conBoard(const ImRect& window) {
     PanelNote(inner, py + Px(18.0f), Icon::kInfo, col::kAccent, Fade(col::kAccent, 0.1f), kRowText, t_.rb3con_when);
   }
 
+  // Only the folder's line goes; nothing in it is touched.
   if (dropped < rb3con_folders_.size()) {
     Log("rb3con: folder taken out: %s", Utf8Of(rb3con_folders_[dropped]).c_str());
     rb3con_folders_.erase(rb3con_folders_.begin() + ptrdiff_t(dropped));

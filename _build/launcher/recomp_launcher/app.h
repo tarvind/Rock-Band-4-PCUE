@@ -876,11 +876,13 @@ class App {
   void PollRb3con();
   void ReadRb3conFolders(bool anew = false);  // anew: also the packages that look unchanged
   void BrowseRb3con();
-  std::vector<std::filesystem::path> rb3con_folders_;
-  Rb3conList rb3con_list_;
+  std::vector<std::filesystem::path> rb3con_folders_;  // as in rb4_rb3con.txt
+  Rb3conList rb3con_list_;                             // what the last reading found
   std::set<std::string> rb3con_open_;  // the packages whose songs show, by their paths
-  std::future<Rb3conList> rb3con_reading_;
-  bool rb3con_started_ = false, rb3con_again_ = false;
+  std::future<Rb3conList> rb3con_reading_;  // valid while the folders are read
+  bool rb3con_started_ = false;             // the first reading of this run was begun
+  bool rb3con_again_ = false;               // another reading is to follow this one
+  // Where Add folder's dialog leaves its answer, from a thread of its own.
   std::shared_ptr<DialogResult> rb3con_dialog_ = std::make_shared<DialogResult>();
   std::vector<std::string> clone_hero_folders_;              // the library's top folders, read when its folder changes
   std::map<std::string, std::string> clone_hero_sources_;    // folder -> source typed (UTF-8)
