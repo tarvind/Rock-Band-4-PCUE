@@ -1,7 +1,7 @@
 From e6b560c027e2a63c9df72dbd14ed5bcb0e406ec0 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:12:40 -0500
-Subject: [PATCH 1/6] ForgeTool: Rock Band 3 packages listed and converted song
+Subject: [PATCH 1/7] ForgeTool: Rock Band 3 packages listed and converted song
  by song, for RB4.exe to play them where they are
 
 ---
@@ -510,7 +510,7 @@ index 53c2d22..7a90313 100644
 From 08290c73829ebb14e99a8655d6efa8bcccda5fa2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:38:13 -0500
-Subject: [PATCH 2/6] ForgeTool: a Rock Band 3 package with an entry that is
+Subject: [PATCH 2/7] ForgeTool: a Rock Band 3 package with an entry that is
  hard to read keeps its songs; different songs of one name both played
 
 ---
@@ -779,7 +779,7 @@ index e13df27..d080c55 100644
 From 52fb7f361cad9ce622d08334b0659d7216f19c4c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:59:01 -0500
-Subject: [PATCH 3/6] ForgeTool: Rock Band 3 packages that did not change are
+Subject: [PATCH 3/7] ForgeTool: Rock Band 3 packages that did not change are
  not read again; their files left to other programs
 
 ---
@@ -1154,7 +1154,7 @@ index d080c55..f44136b 100644
 From ef6cd71a7732ada8abaf78c65d1153f976cd2e17 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 14:01:49 -0500
-Subject: [PATCH 4/6] ForgeTool: one record of the packages for the launcher
+Subject: [PATCH 4/7] ForgeTool: one record of the packages for the launcher
  and the game; song names without parentheses
 
 ---
@@ -1223,7 +1223,7 @@ index f44136b..18b6605 100644
 From 0f4c3514da3dc40e592bdf60a4d2a0eafd3488bc Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 14:16:00 -0500
-Subject: [PATCH 5/6] ForgeTool: songs whose names the game cannot find are
+Subject: [PATCH 5/7] ForgeTool: songs whose names the game cannot find are
  found; a song stays in the add-on the game knows it from
 
 ---
@@ -1429,7 +1429,7 @@ index 18b6605..03a320a 100644
 From 7edc8ab240dbafa49e4b3f3439fdda1ea1b69ece Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 14:36:01 -0500
-Subject: [PATCH 6/6] ForgeTool: Rock Band 3 songs named as one of the game's
+Subject: [PATCH 6/7] ForgeTool: Rock Band 3 songs named as one of the game's
  or of an add-on, or with a dot, listed too
 
 ---
@@ -1542,6 +1542,37 @@ index 03a320a..ac80e10 100644
            if (!names.TryGetValue(song.Shortname, out var others))
            {
              names.Add(song.Shortname, new List<Song> { song });
+-- 
+2.43.0
+
+
+From 06564f3203975b4b934dceeb3d9c90a7a929d86a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 14:39:26 -0500
+Subject: [PATCH 7/7] ForgeTool: a record that cannot be written does not leave
+ the songs out
+
+---
+ LibForge/ForgeTool/Rb3conServer.cs | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/LibForge/ForgeTool/Rb3conServer.cs b/LibForge/ForgeTool/Rb3conServer.cs
+index ac80e10..9db9309 100644
+--- a/LibForge/ForgeTool/Rb3conServer.cs
++++ b/LibForge/ForgeTool/Rb3conServer.cs
+@@ -615,7 +615,11 @@ namespace ForgeTool
+           pair.Value.Where(s => !s.Again).Select(s => s.Apart ? SongDataReader.ReadStream(new MemoryStream(s.Read)) : s.Data).ToList());
+         foreach (var song in pair.Value.Where(s => s.Apart)) AddNew(pair.Key, new List<Song> { song }, new List<SongData> { song.Data });
+       }
+-      if (fresh.Length > 0) File.AppendAllText(file, fresh.ToString());
++      try
++      {
++        if (fresh.Length > 0) File.AppendAllText(file, fresh.ToString());
++      }
++      catch (Exception) { }  // the songs are there all the same
+       return addons;
+     }
+ 
 -- 
 2.43.0
 
