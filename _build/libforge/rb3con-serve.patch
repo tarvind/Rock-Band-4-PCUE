@@ -1,7 +1,7 @@
 From e6b560c027e2a63c9df72dbd14ed5bcb0e406ec0 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:12:40 -0500
-Subject: [PATCH 1/4] ForgeTool: Rock Band 3 packages listed and converted song
+Subject: [PATCH 1/5] ForgeTool: Rock Band 3 packages listed and converted song
  by song, for RB4.exe to play them where they are
 
 ---
@@ -510,7 +510,7 @@ index 53c2d22..7a90313 100644
 From 08290c73829ebb14e99a8655d6efa8bcccda5fa2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:38:13 -0500
-Subject: [PATCH 2/4] ForgeTool: a Rock Band 3 package with an entry that is
+Subject: [PATCH 2/5] ForgeTool: a Rock Band 3 package with an entry that is
  hard to read keeps its songs; different songs of one name both played
 
 ---
@@ -779,7 +779,7 @@ index e13df27..d080c55 100644
 From 52fb7f361cad9ce622d08334b0659d7216f19c4c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:59:01 -0500
-Subject: [PATCH 3/4] ForgeTool: Rock Band 3 packages that did not change are
+Subject: [PATCH 3/5] ForgeTool: Rock Band 3 packages that did not change are
  not read again; their files left to other programs
 
 ---
@@ -1154,7 +1154,7 @@ index d080c55..f44136b 100644
 From ef6cd71a7732ada8abaf78c65d1153f976cd2e17 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 14:01:49 -0500
-Subject: [PATCH 4/4] ForgeTool: one record of the packages for the launcher
+Subject: [PATCH 4/5] ForgeTool: one record of the packages for the launcher
  and the game; song names without parentheses
 
 ---
@@ -1216,6 +1216,212 @@ index f44136b..18b6605 100644
        var songs = new List<Song>();
        var playable = packs.Where(p => p.Label != null).ToList();
        Replace(index, Bytes(stream =>
+-- 
+2.43.0
+
+
+From 0f4c3514da3dc40e592bdf60a4d2a0eafd3488bc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 14:16:00 -0500
+Subject: [PATCH 5/5] ForgeTool: songs whose names the game cannot find are
+ found; a song stays in the add-on the game knows it from
+
+---
+ LibForge/ForgeTool/Rb3conServer.cs | 115 +++++++++++++++++++++++------
+ 1 file changed, 94 insertions(+), 21 deletions(-)
+
+diff --git a/LibForge/ForgeTool/Rb3conServer.cs b/LibForge/ForgeTool/Rb3conServer.cs
+index 18b6605..03a320a 100644
+--- a/LibForge/ForgeTool/Rb3conServer.cs
++++ b/LibForge/ForgeTool/Rb3conServer.cs
+@@ -49,18 +49,28 @@ namespace ForgeTool
+       public long MoggSize;
+       public Pack Pack;
+       public int Number = -1;
++      public bool Again;         // another song has its name
++      public bool Apart;         // under another name than its own: in an add-on of its own
+     }
+ 
+     class Pack
+     {
+-      public string Path, Shown, Label, Title, Failed;
+-      public byte[] Sfo;
++      public string Path, Shown, Failed;
+       public long Size, Time;  // of the file, when it was read
+       public bool Again;       // it could not be read well: not to be kept
+       public List<Song> Songs = new List<Song>();
+       public IEnumerable<Song> Good => Songs.Where(s => s.Skipped == null);
+     }
+ 
++    // An add-on to the game: songs of one package.
++    class AddOn
++    {
++      public Pack Pack;
++      public string Label;
++      public List<Song> Songs;
++      public byte[] Sfo;
++    }
++
+     // ---- What was read before ----
+ 
+     // The packages read before: one whose size and time are still the same is not opened again. A package that could not be read is not in it, and a ForgeTool
+@@ -386,6 +396,13 @@ namespace ForgeTool
+       }
+     }
+ 
++    static void Rename(Song song, string shortname)
++    {
++      song.Apart = true;
++      song.Shortname = song.Data.Shortname = shortname;
++      song.Data.SongId = (uint)((shortname.GetHashCode() & 0xFFFFFF) + 90000000);  // as SongDataConverter's
++    }
++
+     // What a song is, whatever it is called: its notes and the size of its audio.
+     static string ContentOf(Song song)
+     {
+@@ -418,13 +435,14 @@ namespace ForgeTool
+       }
+       var names = new Dictionary<string, List<Song>>(StringComparer.OrdinalIgnoreCase);
+       var numbers = new HashSet<uint>();
+-      var labels = new HashSet<string>();
+       foreach (var pack in packs)
+       {
+         foreach (var song in pack.Good.ToList())
+         {
+-          // A song with parentheses in its name (tool-opiate(nht)1x) was not seen in the song list. Its number stays its own name's.
+-          song.Shortname = song.Data.Shortname = Regex.Replace(song.Shortname, "[^a-z0-9_.-]", "_");
++          // The game's search for songs takes a parenthesis for a wildcard: it finds none in such a folder
++          // (tool-opiate(nht)1x). With the new name goes a new number.
++          var plain = Regex.Replace(song.Shortname, "[^a-z0-9_.-]", "_");
++          if (plain != song.Shortname) Rename(song, plain);
+           if (!names.TryGetValue(song.Shortname, out var others))
+           {
+             names.Add(song.Shortname, new List<Song> { song });
+@@ -445,9 +463,8 @@ namespace ForgeTool
+             continue;
+           }
+           others.Add(song);
+-          song.Shortname = song.Shortname.Substring(0, Math.Min(song.Shortname.Length, 48)) + "_" + song.Content.Substring(0, 6);
+-          song.Data.Shortname = song.Shortname;
+-          song.Data.SongId = (uint)((song.Shortname.GetHashCode() & 0xFFFFFF) + 90000000);  // as SongDataConverter's
++          Rename(song, song.Shortname.Substring(0, Math.Min(song.Shortname.Length, 48)) + "_" + song.Content.Substring(0, 7));
++          song.Again = true;
+         }
+         var songs = pack.Good.ToList();
+         if (songs.Count == 0) continue;
+@@ -459,16 +476,71 @@ namespace ForgeTool
+           song.MoggSong = Encoding.UTF8.GetBytes(DTX.FromDtaString(
+             $"(mogg_path \"{song.Shortname}.mogg\")\r\n(midi_path \"{song.Shortname}.rbmid\")\r\n").ToFileString());
+         }
+-        var datas = songs.Select(s => s.Data).ToList();
+-        pack.Label = PkgCreator.GenId(datas);
+-        for (var n = 0; !labels.Add(pack.Label); n++) pack.Label = pack.Label.Substring(0, 12) + n.ToString("D4");
+-        pack.Title = PkgCreator.GenDesc(datas);
+-        pack.Sfo = PkgCreator.MakeParamSfo("UP8802-CUSA02084_00-" + pack.Label, pack.Title, false);
+       }
+       SaveKept(keptFile, packs);
+       return packs;
+     }
+ 
++    // The game keeps which add-on a song was first found in, does not look again through an add-on it knows, and never learns
++    // that a song is in another one now. So a song's add-on stays what it was, by its number, whatever comes to its package
++    // later: that gets an add-on of its own. (addons.txt: "label<TAB>number<TAB>number..." each; the game's "Rebuild Song
++    // Cache" makes it forget them all.)
++    static List<AddOn> AddOns(List<Pack> packs, string file)
++    {
++      var known = new Dictionary<uint, string>();
++      var labels = new HashSet<string>();
++      try
++      {
++        foreach (var line in File.ReadAllLines(file))
++        {
++          var fields = line.Split('\t');
++          labels.Add(fields[0]);
++          foreach (var number in fields.Skip(1)) known[uint.Parse(number, CultureInfo.InvariantCulture)] = fields[0];
++        }
++      }
++      catch (Exception) { }  // the first time
++      var addons = new List<AddOn>();
++      var used = new HashSet<string>();
++      var fresh = new StringBuilder();
++      void Add(Pack pack, List<Song> songs, string label)
++      {
++        var datas = songs.Select(s => s.Data).ToList();
++        addons.Add(new AddOn { Pack = pack, Label = label, Songs = songs,
++          Sfo = PkgCreator.MakeParamSfo("UP8802-CUSA02084_00-" + label, PkgCreator.GenDesc(datas), false) });
++        used.Add(label);
++      }
++      void AddNew(Pack pack, List<Song> songs, List<SongData> named)
++      {
++        if (songs.Count == 0) return;
++        var label = PkgCreator.GenId(named);
++        for (var n = 0; !labels.Add(label); n++) label = label.Substring(0, 12) + n.ToString("D4");
++        Add(pack, songs, label);
++        fresh.Append(label + string.Concat(songs.Select(s => "\t" + s.Data.SongId.ToString(CultureInfo.InvariantCulture))) + "\n");
++      }
++      var rest = new List<KeyValuePair<Pack, List<Song>>>();
++      foreach (var pack in packs)
++      {
++        var left = new List<Song>();
++        foreach (var group in pack.Good.GroupBy(s => known.TryGetValue(s.Data.SongId, out var label) ? label : ""))
++        {
++          // (Songs that went to another package, with some of their add-on's still in the first: one add-on is one package's.)
++          if (group.Key == "" || used.Contains(group.Key)) left.AddRange(group);
++          else Add(pack, group.ToList(), group.Key);
++        }
++        rest.Add(new KeyValuePair<Pack, List<Song>>(pack, left));
++      }
++      foreach (var pair in rest)
++      {
++        // The label of those under their own names is the one the package had when the others were left out of it, or were
++        // not found in it.
++        AddNew(pair.Key, pair.Value.Where(s => !s.Apart).ToList(),
++          pair.Value.Where(s => !s.Again).Select(s => s.Apart ? SongDataReader.ReadStream(new MemoryStream(s.Read)) : s.Data).ToList());
++        foreach (var song in pair.Value.Where(s => s.Apart)) AddNew(pair.Key, new List<Song> { song }, new List<SongData> { song.Data });
++      }
++      if (fresh.Length > 0) File.AppendAllText(file, fresh.ToString());
++      return addons;
++    }
++
+     // ---- The launcher's list ----
+ 
+     static string Clean(string text) => (text ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+@@ -510,18 +582,18 @@ namespace ForgeTool
+       Directory.CreateDirectory(work);
+       var packs = Scan(foldersFile, KeptFor(foldersFile), false);
+       var songs = new List<Song>();
+-      var playable = packs.Where(p => p.Label != null).ToList();
++      var addons = AddOns(packs, Path.Combine(Path.GetDirectoryName(KeptFor(foldersFile)), "addons.txt"));
+       Replace(index, Bytes(stream =>
+       {
+         var writer = new BinaryWriter(stream);
+         writer.Write(0x31434252);  // "RBC1"
+-        writer.Write(playable.Count);
+-        foreach (var pack in playable)
++        writer.Write(addons.Count);
++        foreach (var addon in addons)
+         {
+-          Put(writer, pack.Path);
+-          Put(writer, pack.Label);
+-          Put(writer, pack.Sfo);
+-          var good = pack.Good.ToList();
++          Put(writer, addon.Pack.Path);
++          Put(writer, addon.Label);
++          Put(writer, addon.Sfo);
++          var good = addon.Songs;
+           writer.Write(good.Count);
+           foreach (var song in good)
+           {
+@@ -538,7 +610,8 @@ namespace ForgeTool
+         writer.Flush();
+       }));
+       var skipped = packs.Sum(p => p.Songs.Count) - songs.Count;
+-      output.WriteLine($"ready {playable.Count} packages, {songs.Count} songs; {packs.Count - playable.Count} packages and {skipped} songs left out; {packs.Count(p => kept.ContainsValue(p))} as read before");
++      var playable = packs.Count(p => p.Good.Any());
++      output.WriteLine($"ready {playable} packages, {songs.Count} songs; {packs.Count - playable} packages and {skipped} songs left out; {packs.Count(p => kept.ContainsValue(p))} as read before");
+       // The first conversion takes the longest (the code is compiled as it runs): done now, before the player needs one.
+       if (songs.Count > 0)
+       {
 -- 
 2.43.0
 
