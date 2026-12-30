@@ -177,6 +177,8 @@ function(recomp_launcher_add target)
       "${dir}/profile_view.cpp"
       "${dir}/convert.cpp"
       "${dir}/page_convert.cpp"
+      "${dir}/page_rb3con.cpp"
+      "${dir}/rb3con_folders.cpp"
       "${dir}/character_mods.cpp"
       "${dir}/page_characters.cpp"
       "${dir}/clone_hero_library.cpp"

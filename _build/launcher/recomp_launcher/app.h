@@ -38,6 +38,7 @@
 #include "module.h"
 #include "picture.h"
 #include "pipelines.h"
+#include "rb3con_folders.h"
 #include "profile_store.h"
 #include "data_import.h"
 #include "online_run.h"
@@ -869,6 +870,18 @@ class App {
   // library's folder and each top folder's source) and Convert (Page::kDlcCustom: the songs to convert).
   void CloneHeroBoard(const ImRect& window);
   void ConvertBoard(const ImRect& window);
+  // Its Rock Band 3 packages (Page::kDlcRb3con: rb3con_folders.h, page_rb3con.cpp): the folders the game plays them from,
+  // and what is in them, read when the launcher opens, when a folder changes and when asked to.
+  void Rb3conBoard(const ImRect& window);
+  void PollRb3con();
+  void ReadRb3conFolders();
+  void BrowseRb3con();
+  std::vector<std::filesystem::path> rb3con_folders_;
+  Rb3conList rb3con_list_;
+  std::set<std::string> rb3con_open_;  // the packages whose songs show, by their paths
+  std::future<Rb3conList> rb3con_reading_;
+  bool rb3con_started_ = false, rb3con_again_ = false;
+  std::shared_ptr<DialogResult> rb3con_dialog_ = std::make_shared<DialogResult>();
   std::vector<std::string> clone_hero_folders_;              // the library's top folders, read when its folder changes
   std::map<std::string, std::string> clone_hero_sources_;    // folder -> source typed (UTF-8)
   std::string clone_hero_sources_for_;                       // the library folder they were read for (UTF-8)

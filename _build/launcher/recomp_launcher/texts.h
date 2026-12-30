@@ -1043,6 +1043,26 @@ struct Texts {
   const char* clone_hero_keep = "Keep and change";
   const char* clone_hero_remove = "Remove and change";
   const char* convert_songs = "Songs to convert";
+  // Its Rock Band 3 packages, played where they are (page_rb3con.cpp).
+  const char* rb3con_title = "RB3CON Songs";
+  const char* rb3con_intro = "Rock Band 3 songs the game plays straight from your own folders, without converting them.";
+  const char* rb3con_folders = "Your folders";
+  const char* rb3con_check = "Check now";
+  const char* rb3con_found = "Packs found";
+  const char* rb3con_reading = "Reading your folders\xE2\x80\xA6";
+  const char* rb3con_no_folder = "Add a folder of Rock Band 3 packages (rb3con). The folders in it are read too.";
+  const char* rb3con_empty = "No Rock Band 3 packages in these folders.";
+  const char* rb3con_not_played = "not played";
+  const char* rb3con_new = "New";
+  const char* rb3con_songs = "Songs";
+  const char* rb3con_left_out = "Not played";
+  const char* rb3con_gone = "Packs gone since last time";
+  const char* rb3con_heading = "Played where they are";
+  const char* rb3con_text =
+      "The game reads these folders each time it starts. Add, replace or delete a pack, and the game has it the next time. "
+      "Nothing is copied, and your files are not changed.";
+  const char* rb3con_when = "Changes show in the game the next time it starts.";
+  const char* rb3con_pack_text = "Its songs are in the game's song list, played from this file.";
   const char* convert_songs_one = "1 song";
   const char* convert_songs_count = "%d songs";
   const char* convert_artist = "Artist";

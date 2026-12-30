@@ -48,6 +48,12 @@ std::vector<ConvertSource> FindConvertSources(const std::filesystem::path& path)
 // Nothing without a name, or when it is there already.
 void WriteCharter(const std::filesystem::path& addon, const std::string& charter);
 
+// Runs a program next to the launcher with `words`, each "@N" the Nth of `paths`, its output appended to `log`; its exit
+// code, or -1 when it did not start (`error` says why) or was stopped (`cancel`).
+int RunTool(const std::filesystem::path& program, const std::vector<std::filesystem::path>& paths,
+            const std::vector<std::string>& words, const std::filesystem::path& log, const std::atomic<bool>& cancel,
+            std::string& error);
+
 // Onyx's program next to the launcher (empty when it is not there).
 std::filesystem::path OnyxProgram(const std::filesystem::path& exe_dir);
 

@@ -571,6 +571,11 @@ void WriteCharter(const fs::path& addon, const std::string& charter) {
   if (now != charter) std::ofstream(file, std::ios::binary | std::ios::trunc) << charter;
 }
 
+int RunTool(const fs::path& program, const std::vector<fs::path>& paths, const std::vector<std::string>& words,
+            const fs::path& log, const std::atomic<bool>& cancel, std::string& error) {
+  return RunOnyx(program, paths, words, log, cancel, error);
+}
+
 std::vector<ConvertSource> FindConvertSources(const fs::path& path) {
   std::vector<ConvertSource> out;
   std::error_code ec;

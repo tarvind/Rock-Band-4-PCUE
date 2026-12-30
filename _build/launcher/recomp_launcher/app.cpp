@@ -321,7 +321,7 @@ bool App::Busy() const {
          dlc_install_.Get().state == DlcInstall::State::kRunning || mic_meter_.stream || preparing_ ||
          mod_packs_scan_.valid() || mod_pack_adding_.valid() ||
          mod_pack_preparation_.Get().state == ModPackPreparation::State::kRunning ||
-         convert_scan_.valid() || conversion_.Get().state == Conversion::State::kRunning ||
+         rb3con_reading_.valid() || convert_scan_.valid() || conversion_.Get().state == Conversion::State::kRunning ||
          !module_->BusyWith().empty() ||
          launcher::GameInputStatus() == launcher::GameInputState::kInstalling ||
          (installing_ && (iso_check_.valid() || extraction_.Get().state == Extraction::State::kRunning)) ||
@@ -747,7 +747,7 @@ const char* PageName(Page page) {
       "Settings: Stage Kit", "Settings: Updates", "Settings: Saves",
       "Profiles",       "Profile",       "Profile: a game",   "Profile: edit",
       "DLC: Import",    "DLC: a game",   "DLC: Custom",   "DLC: Custom characters", "DLC: Custom songs",
-      "Convert",        "Controls: Glyphs", "Mods: Characters", "Online"};
+      "Convert",        "Controls: Glyphs", "Mods: Characters", "Online",      "DLC: Rock Band 3 packages"};
   static_assert(std::size(kNames) == size_t(Page::kCount));
   return page < Page::kCount ? kNames[int(page)] : "?";
 }
@@ -770,6 +770,7 @@ void App::WaitForTasks() {
   WaitLogged(mod_pack_adding_, "a mod pack's addition");
   module_->WaitForTasks();
   WaitLogged(convert_scan_, "the Convert tab's search");
+  WaitLogged(rb3con_reading_, "the Rock Band 3 packages' reading");
   WaitLogged(clone_hero_scan_, "the Clone Hero library's reading");
   expert_plus_charts_.Stop();
   if (clone_hero_conversion_.Get().state == Conversion::State::kRunning) {
@@ -970,6 +971,7 @@ void App::FrameContents(ImVec2 size) {
   PollModPacks();
   PollConvert();
   PollCloneHero();
+  PollRb3con();
   PollCharacters();
   module_->Poll();
   ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -1065,6 +1067,7 @@ void App::FrameContents(ImVec2 size) {
     case Page::kDlcCustom:
     case Page::kDlcCustomCharacters:
     case Page::kDlcCustomSongs:
+    case Page::kDlcRb3con:
       if (board) {
         BoardPage(size);
       } else {

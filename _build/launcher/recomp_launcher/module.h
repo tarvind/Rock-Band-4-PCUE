@@ -50,13 +50,14 @@ enum class Page : int {
   kControlsGlyphs,  // launcher next: the Controls tab's Glyphs section (its first, Controllers, is kControls)
   kCharacters,      // launcher next: a PlayStation 4 game's Mods tab, its custom characters (character_mods.h)
   kOnlineTab,       // launcher next: a PlayStation 4 game's Online tab (kOnline is Settings > Online)
+  kDlcRb3con,       // a PlayStation 4 game's DLC tab: its Rock Band 3 packages, played where they are (rb3con_folders.h)
   kCount
 };
 // The Controls tab's sections (launcher next): Controllers (kControls) and Glyphs.
 inline constexpr bool IsControlsPage(Page page) { return page == Page::kControls || page == Page::kControlsGlyphs; }
 // The DLC tab's sections (GXNova): the official DLC and the module's.
 inline constexpr bool IsDlcPage(Page page) {
-  return page == Page::kDlc || (page >= Page::kDlcImport && page <= Page::kDlcCustomSongs);
+  return page == Page::kDlc || page == Page::kDlcRb3con || (page >= Page::kDlcImport && page <= Page::kDlcCustomSongs);
 }
 // The Settings tab's categories, kDisplay to kSaves.
 inline constexpr bool IsSettingsPage(Page page) { return page >= Page::kDisplay && page <= Page::kSaves; }
