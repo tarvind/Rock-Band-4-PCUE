@@ -1,0 +1,35 @@
+# Puts one playable package together from finished builds. Not part of the pull requests.
+# The game is the one from rb3con-native: its patched source is the same, file for file, as this branch's.
+name: My bundle
+on:
+  push:
+    branches: [my-build]
+    paths: ['.github/workflows/my-bundle.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          gh run download 52830392864 -n rb4-test-game -D g
+          gh run download 52877483793 -n rb4-test-launcher -D l
+          gh run download 52877483793 -n rb4-test-forgetool -D f
+          mkdir -p out/forgetool && cp g/RB4.exe "l/Rock Band 4 Launcher.exe" l/gxnova.dll out/
+          cp -r f/. out/forgetool/ && rm -rf out/forgetool/x86 out/forgetool/*.pdb out/forgetool/*.xml
+          sha256sum out/RB4.exe | grep ^b19773c5ebc96cfb
+          strings out/gxnova.dll | grep -x '1\.5\.[01]' | tee v.txt; grep -qx 1.5.1 v.txt
+          for f in out/gxnova.dll "out/Rock Band 4 Launcher.exe"; do strings -el "$f" | grep -A1 '^ProductVersion'; done
+          strings out/gxnova.dll | grep -ci rb3con
+          strings -el out/forgetool/ForgeTool.exe | grep rb3con-
+          ls -lR out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RB4-1.5.1-rb3con
+          path: out/
+          if-no-files-found: error
+          retention-days: 90

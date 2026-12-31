@@ -3,6 +3,7 @@ name: My build
 on:
   push:
     branches: [my-build]
+    paths: ['_build/**', '.github/workflows/my-build.yml']
 permissions:
   contents: read
 jobs:
