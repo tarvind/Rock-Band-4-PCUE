@@ -1,0 +1,97 @@
+# 1.5.1 with this fork's changes, for playing. Not part of the pull requests.
+name: My build
+on:
+  push:
+    branches: [my-build]
+permissions:
+  contents: read
+jobs:
+  game:
+    runs-on: windows-2022
+    timeout-minutes: 340
+    env:
+      SCCACHE_GHA_ENABLED: 'true'
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Source and patches (as _build/build_all.ps1's step 2)
+        shell: bash
+        run: |
+          git clone -q --branch rb4dx https://github.com/mothership-q/shadPS4-rb4.git s && cd s && git checkout -q 39e61201
+          mkdir ../p && for f in ../_build/patches/*.patch; do tr -d '\r' < "$f" > "../p/$(basename "$f")"; done
+          git apply --index --whitespace=nowarn ../p/*.patch
+          git submodule update --init --recursive --depth 1 -q
+          git -C externals/sdl3 apply --ignore-whitespace ../../../_build/sdl3-directinput-scan.patch
+          sed -i 's/std::views::transform(&ContextBase::EffectSlotCluster::operator\*)/std::views::transform([](ContextBase::EffectSlotCluster \&cluster) -> auto\& { return *cluster; })/' externals/openal-soft/alc/alc.cpp
+      - name: Build
+        shell: cmd
+        working-directory: s
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DENABLE_DISCORD_RPC=OFF -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache || exit /b 1
+          set "D=CMakeFiles/RB4Native.dir/src/rb4native/host"
+          cmake --build b --target %D%/rb3con.cpp.obj %D%/lib_files.cpp.obj %D%/lib_appcontent.cpp.obj %D%/content_scan.cpp.obj %D%/song_sources.cpp.obj %D%/runtime.cpp.obj || exit /b 1
+          cmake --build b --parallel --target RB4Native || exit /b 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rb4-test-game
+          if-no-files-found: error
+          path: s/b/RB4.exe
+  launcher:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (as _build/build_all.ps1's step 4)
+        shell: cmd
+        working-directory: _build/launcher
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          where clang-cl & clang-cl --version
+          cmake -S . -B launcher_build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl || exit /b 1
+          cmake --build launcher_build --target rb4_launcher || exit /b 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rb4-test-launcher
+          if-no-files-found: error
+          path: |
+            _build/launcher/launcher_build/Rock Band 4 Launcher.exe
+            _build/launcher/launcher_build/gxnova.dll
+  forgetool:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          git clone -q --branch rb3con-in-place https://github.com/tarvind/libforge lf
+          cd lf && git log --oneline -1
+      - shell: pwsh
+        run: |
+          cd lf; powershell -ExecutionPolicy Bypass -File .\build.ps1
+          if (-not (Test-Path LibForge\ForgeTool\bin\Release\ForgeTool.exe)) { Get-Content build.log -Tail 80; exit 1 }
+          "$env:TEMP" > folders.txt
+          LibForge\ForgeTool\bin\Release\ForgeTool.exe rb3con-list folders.txt list.txt; if (-not (Test-Path list.txt)) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rb4-test-forgetool
+          if-no-files-found: error
+          path: lf/LibForge/ForgeTool/bin/Release/
+  bundle:
+    needs: [game, launcher, forgetool]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {path: in}
+      - run: |
+          mkdir -p out/forgetool && cp in/rb4-test-game/RB4.exe out/
+          cp "in/rb4-test-launcher/Rock Band 4 Launcher.exe" in/rb4-test-launcher/gxnova.dll out/
+          cp -r in/rb4-test-forgetool/. out/forgetool/ && rm -rf out/forgetool/x86 out/forgetool/*.pdb out/forgetool/*.xml
+          strings out/RB4.exe | grep -m3 'rb3con: '; strings out/gxnova.dll | grep -x '1.5.1'
+          strings -el out/gxnova.dll | grep -x '1.5.1'; cd out && find . -type f -exec sha256sum {} +
+      - uses: actions/upload-artifact@v4
+        with: {name: RB4-1.5.1-rb3con, path: out/, if-no-files-found: error, retention-days: 90}
